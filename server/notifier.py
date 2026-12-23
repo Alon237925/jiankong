@@ -18,7 +18,7 @@ APPLESCRIPT = """on run argv
     display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"
 end run"""
 
-WINDOWS_NOTIFICATION = """
+WINDOWS_NOTIFICATION = r"""
 $ErrorActionPreference = 'Stop'
 $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $xml = $manager::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
@@ -28,9 +28,15 @@ $lines.Item(1).InnerText = $env:SHOP_MONITOR_BODY
 $audio = $xml.CreateElement('audio')
 $audio.SetAttribute('silent', 'true')
 $null = $xml.DocumentElement.AppendChild($audio)
-$app = Get-StartApps -Name 'Windows PowerShell' | Select-Object -First 1
+$appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+try {
+    $app = Get-StartApps -Name 'Windows PowerShell' | Select-Object -First 1
+    if ($app.AppID) { $appId = $app.AppID }
+} catch {
+    # Use the default Windows PowerShell AppID if the Start menu lookup is unavailable.
+}
 $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($xml)
-$manager::CreateToastNotifier($app.AppID).Show($toast)
+$manager::CreateToastNotifier($appId).Show($toast)
 """
 
 
@@ -78,6 +84,17 @@ def deliver(event, config):
     return not url or send_webhook(url, event)
 
 
+def acknowledge(conn, now, event):
+    marked = conn.execute("""UPDATE notification_outbox SET status='sent',sent_at=?
+        WHERE event_id=? AND status='pending'""", (now, event["event_id"]))
+    if marked.rowcount:
+        conn.execute("""UPDATE alert_states SET last_notified_at=?,last_notified_value=?
+            WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=?
+            AND current_severity=?""",
+            (now, event["metric_value"], event["mall_id"], event["rule_type"],
+             event["goods_id"], event["stat_date"], event["severity"]))
+
+
 def dispatch(conn, now, config, sender, retry=False):
     """调用方在进程内串行派发；每次维护才重试，避免新上报引起重试风暴。"""
     ttl = config.get("notification_ttl_seconds", 600) * 1000
@@ -87,29 +104,28 @@ def dispatch(conn, now, config, sender, retry=False):
         WHERE status='pending' AND (created_at<=? OR stat_date<>?)""", (now-ttl, date))
     pending = conn.execute("""SELECT * FROM notification_outbox
         WHERE status='pending' AND (? OR retry_count=0) ORDER BY created_at,rowid""", (retry,)).fetchall()
+    # 同店多路掉线合并为一条系统通知，各路的状态、静音和回执仍独立。
+    groups = {}
     for row in pending:
-        event = dict(row)
-        event_id = event["event_id"]
-        if not conn.execute("SELECT 1 FROM notification_outbox WHERE event_id=? AND status='pending'",
-                            (event_id,)).fetchone():
+        offline = row["rule_type"].startswith("offline_")
+        groups.setdefault(("offline", row["mall_id"]) if offline else row["event_id"], []).append(dict(row))
+    for group in groups.values():
+        group = [event for event in group if conn.execute(
+            "SELECT 1 FROM notification_outbox WHERE event_id=? AND status='pending'",
+            (event["event_id"],)).fetchone()]
+        if not group:
             continue
         try:
-            sent = sender(event)
+            sent = sender(dict(group[0], body="；".join(event["body"] for event in group)))
         except (OSError, subprocess.SubprocessError):
             sent = False
-        if not sent:
-            status = "failed" if event["retry_count"] >= max_retries else "pending"
-            # 仅在安排下一次重试时计数，初次发送不占用重试名额。
-            conn.execute("""UPDATE notification_outbox SET status=?,retry_count=retry_count+?
-                WHERE event_id=? AND status='pending'""", (status, int(status == "pending"), event_id))
-            continue
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            marked = conn.execute("""UPDATE notification_outbox SET status='sent',sent_at=?
-                WHERE event_id=? AND status='pending'""", (now, event_id))
-            if marked.rowcount:
-                conn.execute("""UPDATE alert_states SET last_notified_at=?,last_notified_value=?
-                    WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=?
-                    AND current_severity=?""",
-                    (now, event["metric_value"], event["mall_id"], event["rule_type"],
-                     event["goods_id"], event["stat_date"], event["severity"]))
+            for event in group:
+                if sent:
+                    acknowledge(conn, now, event)
+                    continue
+                status = "failed" if event["retry_count"] >= max_retries else "pending"
+                conn.execute("""UPDATE notification_outbox SET status=?,retry_count=retry_count+?
+                    WHERE event_id=? AND status='pending'""",
+                    (status, int(status == "pending"), event["event_id"]))

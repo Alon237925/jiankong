@@ -129,9 +129,12 @@ class Engine:
             platform.append(f"平台预算告警码 {shop['alert_type']}")
         self.alert(shop, "platform_budget_alert", "critical" if platform else "none",
                    "，".join(platform))
-        if state != "active" or cost is None:
+        if state == "disabled" or limit == 0:
             self.alert(shop, "budget")
             self.alert(shop, "budget_velocity")
+            return
+        if state != "active" or cost is None:
+            # 缺少本轮数值不能证明预算恢复。留存上次告警和静音，由字段告警标明异常。
             return
         bp = cost * 10000 // limit
         if bp >= 12000:
@@ -188,6 +191,9 @@ class Engine:
             self.alert(shop, "cold_start_orders", goods=key[1])
             return
         self.check_orders(shop, item, watch)
+        if stage not in (1, 2):
+            # 已监控商品仍判定成交，最近一次有效阶段和成功时间留待下次确认。
+            return
         if exiting:
             self.alert(shop, "cold_start_exit", "info",
                        f"{item['ad_name'] or key[1]} · 已退出冷启动，今日 {item['order_num']} 单",
@@ -218,9 +224,10 @@ class Engine:
             if goods in seen:
                 continue
             seen.add(goods)
-            if item.get("data_accumulation_status") not in (1, 2):
+            stage = item.get("data_accumulation_status")
+            if type(stage) is not int or stage not in (1, 2):
                 fields.add("推广阶段未知")
-                continue
+                stage = None
             if not number(item.get("order_num")) or not number(item.get("net_order_num")):
                 fields.add("order_num / net_order_num")
                 continue
@@ -232,7 +239,7 @@ class Engine:
                 (mall_id,goods_id,stat_date,plan_id,ad_id,ad_name,ad_status,data_accumulation_status,
                  order_num,net_order_num,platform_updated_at,captured_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (*key, shop["plan_id"], item.get("ad_id"), item.get("ad_name") or f"商品 {goods}",
-                 item.get("ad_status"), item["data_accumulation_status"], item["order_num"],
+                 item.get("ad_status"), stage, item["order_num"],
                  item["net_order_num"], platform, captured))
             saved = self.one("SELECT * FROM shop_items WHERE mall_id=? AND goods_id=? AND stat_date=?", key)
             self.observe_stage(shop, saved)
@@ -261,8 +268,11 @@ class Engine:
             item = dict(row)
             ts = item["captured_at"]
             watched = item["watch_mode"] in ("auto_stage1", "manual")
-            item.update(watched=watched, in_round=ts is not None and ts == shop["list_captured_at"],
-                        recent=ts is not None and ts >= self.now - 10*MINUTE)
+            known = item["data_accumulation_status"] in (1, 2)
+            last_valid = ts if known else item["last_seen_at"]
+            item.update(watched=watched, in_round=known and ts == shop["list_captured_at"],
+                        recent=last_valid is not None and last_valid >= self.now - 10*MINUTE
+                        and (known or db.day(self.conn, last_valid) == self.date))
             if watched:
                 coverage["watched"] += 1
                 coverage["round"] += int(item["in_round"])
@@ -279,6 +289,12 @@ class Engine:
     def state_alerts(self, shop):
         errors = [LABELS[k] + "缺少有效字段：" + shop[k + "_error"]
                   for k in LABELS if shop[k + "_error"]]
+        # 翻到其他页，也不能替上一页尚未重新确认的名单商品解除阶段异常。
+        if not shop["list_error"] and self.one("""
+            SELECT 1 FROM shop_items i JOIN watchlist w USING(mall_id, goods_id)
+            WHERE i.mall_id=? AND i.stat_date=? AND i.data_accumulation_status IS NULL
+            AND w.watch_mode!='ignored' LIMIT 1""", (shop["mall_id"], self.date)):
+            errors.append("名单中仍有商品推广阶段未知")
         self.alert(shop, "field_missing", "info" if errors else "none", "，".join(errors))
         state = shop["page_state"]
         messages = {"captcha": "出现安全验证，请人工处理", "login_expired": "登录失效，请重新登录",

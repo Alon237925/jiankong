@@ -6,15 +6,25 @@
     ["/mms-gateway/venus/api/goods/promotion/v3/list", "item_list"]
   ]);
   const onList = () => /^\/goods\/promotion\/list\/?$/.test(location.pathname);
-  let pageUrl, pageSessionId, requestSeq = 0;
+  let pageKey, pageSessionId, requestSeq = 0;
+
+  // 只忽略翻页参数。店铺、计划、其他查询参数和 hash 仍参与会话判定。
+  function identityKey() {
+    const url = new URL(location.href);
+    for (const key of [...url.searchParams.keys()]) {
+      if (/^(page|pageNo|pageNum|currentPage|pageSize)$/i.test(key)) url.searchParams.delete(key);
+    }
+    return url.href;
+  }
 
   function emit(message) {
     window.postMessage({ channel: "shop-monitor-v1", pageSessionId, ...message }, location.origin);
   }
 
   function updateSession() {
-    if (pageUrl === location.href) return;
-    pageUrl = location.href;
+    const key = identityKey();
+    if (pageKey === key) return;
+    pageKey = key;
     pageSessionId = crypto.randomUUID();
     emit({ type: "session", onList: onList() });
   }
@@ -34,7 +44,7 @@
 
   function dateOnly(value) {
     const s = String(value ?? "");
-    const m = /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:[ T]|$)/.exec(s);
+    const m = /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})(?:[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(s);
     if (m) return m.slice(1).join("-");
     if (/^\d{10}(\d{3})?$/.test(s)) {
       return new Date(Number(s) * (s.length === 10 ? 1000 : 1) + 8 * 3600000)
@@ -43,7 +53,13 @@
     return "";
   }
 
-  // 请求体键名在 Phase 0 核验。调试只发送键名，不保留搜索内容或原始请求体。
+  function extractDates(value) {
+    // 先拆分再解析，避免带时间的区间只校验第一个日期。
+    const s = String(value ?? "").trim();
+    return s.split(/\s*(?:~|～|,|，|至|到|\s-\s)\s*/).map(dateOnly);
+  }
+
+  // 调试仅记录键名，不保留搜索内容或原始请求体。
   function summarize(params, rawBody) {
     const keys = new Set();
     const summary = { plans: [], scenes: [], dates: [], filtered: false, page: 1 };
@@ -62,7 +78,7 @@
             summary.scenes.push(Number(value)); break;
           case "startdate": case "enddate": case "begindate": case "statdate":
           case "starttime": case "endtime": case "begintime": case "date": case "daterange":
-            summary.dates.push(dateOnly(value)); break;
+            summary.dates.push(...extractDates(value)); break;
           case "keyword": case "keywords": case "searchkeyword": case "goodskeyword":
           case "goodsid": case "goodsids": case "goodsidlist": case "goodsname":
           case "searchtext": case "searchvalue": case "adname":

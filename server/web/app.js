@@ -275,7 +275,10 @@ function collection(shop) {
 function alertRow(shop, alert) {
   const row = element('div', 'alert ' + alert.severity);
   const code = alert.goods_id ? ' · #' + alert.goods_id : '';
-  row.append(element('b', '', (rules[alert.rule_type] || '提醒') + code), element('span', '', alert.message));
+  const previousBudget = ['budget', 'budget_velocity'].includes(alert.rule_type) &&
+    (shop.budget_state === 'missing' || shop.spend_cents == null);
+  const message = previousBudget ? '上次有效数据 · ' + alert.message : alert.message;
+  row.append(element('b', '', (rules[alert.rule_type] || '提醒') + code), element('span', '', message));
   if (alert.muted) {
     row.append(element('small', '', '今日已知晓'));
   } else {
@@ -381,7 +384,7 @@ function renderDetails(shop, details) {
     title.append(element('b', '', item.ad_name || item.last_name || '待采集'),
       element('small', '', '#' + item.goods_id));
     const stage = item.data_accumulation_status;
-    row.insertCell().textContent = stage === 2 ? '冷启动' : stage === 1 ? '成熟' : stage == null ? '待更新' : '阶段未知';
+    row.insertCell().textContent = stage === 2 ? '冷启动' : stage === 1 ? '成熟' : item.captured_at == null ? '待更新' : '阶段未知';
     const orders = row.insertCell();
     orders.textContent = (item.order_num ?? '—') + ' / ' + (item.net_order_num ?? '—');
     if (shop.alerts.some(a => a.goods_id === item.goods_id && a.rule_type === 'cold_start_orders')) {
