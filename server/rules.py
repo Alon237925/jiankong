@@ -89,16 +89,20 @@ class Engine:
         if level == prev == "none":
             return
         escalate = LEVELS.index(level) > LEVELS.index(prev)
-        muted = old and old["muted_severity"] == level
+        # 进入某一级别时查当天的静音记录，包括恢复后再次触发和换计划后的首次触发。
+        muted = level != "none" and self.one("""SELECT 1 FROM alert_mutes
+            WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?""",
+            (*key, level)) is not None
         repeat = (step and prev == level and old["last_notified_value"] is not None
                   and value >= old["last_notified_value"] + step)
         self.conn.execute("""
             INSERT INTO alert_states(mall_id,rule_type,goods_id,stat_date,current_severity,
-                message,last_observed_value,updated_at) VALUES (?,?,?,?,?,?,?,?)
+                message,last_observed_value,updated_at,muted_severity) VALUES (?,?,?,?,?,?,?,?,?)
             ON CONFLICT(mall_id,rule_type,goods_id,stat_date) DO UPDATE SET
                 current_severity=excluded.current_severity, message=excluded.message,
-                last_observed_value=excluded.last_observed_value, updated_at=excluded.updated_at
-        """, (*key, level, message, value, self.now))
+                last_observed_value=excluded.last_observed_value, updated_at=excluded.updated_at,
+                muted_severity=excluded.muted_severity
+        """, (*key, level, message, value, self.now, level if muted else None))
         if level != prev:
             self.conn.execute("""UPDATE notification_outbox SET status='expired'
                 WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND status='pending'""", key)
@@ -331,12 +335,13 @@ class Engine:
 
     def switch_plan(self, mall, plan):
         key = (mall, self.date)
-        # 名单、别名与各来源历史成功时间归店铺。当天的商品、报表和告警随计划切换。
+        # 三路掉线及其待发通知归店铺，换计划不重发。各级静音独立保存在 alert_mutes。
         self.conn.execute("DELETE FROM shop_items WHERE mall_id=? AND stat_date=?", key)
         self.conn.execute("DELETE FROM shop_daily_state WHERE mall_id=? AND stat_date=?", key)
-        self.conn.execute("DELETE FROM alert_states WHERE mall_id=? AND stat_date=?", key)
+        self.conn.execute("""DELETE FROM alert_states
+            WHERE mall_id=? AND stat_date=? AND rule_type NOT GLOB 'offline_*'""", key)
         self.conn.execute("""UPDATE notification_outbox SET status='expired'
-            WHERE mall_id=? AND stat_date=? AND status='pending'""", key)
+            WHERE mall_id=? AND stat_date=? AND status='pending' AND rule_type NOT GLOB 'offline_*'""", key)
         self.conn.execute("DELETE FROM watchlist WHERE mall_id=? AND watch_mode='auto_stage1'", (mall,))
         self.conn.execute("UPDATE watchlist SET last_known_stage=NULL,last_seen_at=NULL WHERE mall_id=?", (mall,))
         self.conn.execute("INSERT INTO shop_daily_state(mall_id,stat_date,plan_id) VALUES (?,?,?)",
@@ -449,6 +454,8 @@ class Engine:
             WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND current_severity=?""", key)
         if not result.rowcount:
             raise ValueError("提醒已更新，请重新查看")
+        self.conn.execute("""INSERT OR IGNORE INTO alert_mutes
+            (mall_id,rule_type,goods_id,stat_date,severity) VALUES (?,?,?,?,?)""", key)
         self.conn.execute("""UPDATE notification_outbox SET status='expired'
             WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?
             AND status='pending'""", key)

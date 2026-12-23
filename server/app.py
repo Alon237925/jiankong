@@ -50,6 +50,11 @@ def load_config():
     return config
 
 
+def log_worker_error(task, error):
+    # 异常内容可能含有店铺名称或 Webhook 地址。
+    print(f"{task}本轮失败，后续继续运行（{type(error).__name__}）", file=sys.stderr, flush=True)
+
+
 class Monitor(http.server.ThreadingHTTPServer):
     def now(self, conn):
         return self.clock() if self.clock else db.now_ms(conn)
@@ -71,21 +76,32 @@ class Monitor(http.server.ThreadingHTTPServer):
     def run_notifications(self, stop):
         while not stop.is_set():
             self.delivery_ready.wait()
-            self.flush_notifications()
+            try:
+                self.flush_notifications()
+            except Exception as error:
+                # 已提交的待发记录仍可由每分钟的维护任务取回。
+                log_worker_error("通知派发", error)
 
     def maintenance(self):
         conn = db.connect(self.db_path)
         try:
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                rules.Engine(conn, self.now(conn), self.config).scan()
+            try:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    rules.Engine(conn, self.now(conn), self.config).scan()
+            except Exception as error:
+                # 扫描事务已经回滚，本轮仍可重试此前提交的通知。
+                log_worker_error("掉线扫描", error)
             self.dispatch(conn, retry=True)
         finally:
             conn.close()
 
     def run_maintenance(self, stop):
         while not stop.is_set():
-            self.maintenance()
+            try:
+                self.maintenance()
+            except Exception as error:
+                log_worker_error("定时维护", error)
             stop.wait(60)
 
 

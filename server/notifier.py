@@ -115,9 +115,12 @@ def dispatch(conn, now, config, sender, retry=False):
             (event["event_id"],)).fetchone()]
         if not group:
             continue
+        notification = dict(group[0], body="；".join(event["body"] for event in group))
         try:
-            sent = sender(dict(group[0], body="；".join(event["body"] for event in group)))
-        except (OSError, subprocess.SubprocessError):
+            sent = sender(notification)
+        except Exception as error:
+            # 当前组按原有上限重试，后面的通知继续投递。
+            print(f"通知发送失败（{type(error).__name__}）", file=sys.stderr, flush=True)
             sent = False
         with conn:
             conn.execute("BEGIN IMMEDIATE")

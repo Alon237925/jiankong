@@ -226,6 +226,92 @@ class ServerTests(unittest.TestCase):
         self.info(24000)
         self.assertEqual(self.delivered_levels("budget"), ["warn", "critical", "emergency"])
 
+    def test_mutes_survive_other_levels_and_limit_changes_until_midnight(self):
+        self.info(16000)
+        self.mute("budget")
+        self.advance()
+        self.info(20000)
+        self.mute("budget")
+        self.advance()
+        self.info(20000, limit=50000)
+        self.assertNotIn("budget", self.alerts())
+
+        for spend, severity in ((40000, "warn"), (50000, "critical")):
+            self.advance()
+            self.info(spend, limit=50000)
+            alert = self.alerts()["budget"]
+            self.assertEqual(alert["severity"], severity)
+            self.assertTrue(alert["muted"])
+        self.advance()
+        self.info(60000, limit=50000)
+        self.assertFalse(self.alerts()["budget"]["muted"])
+        self.assertEqual(self.delivered_levels("budget"), ["warn", "critical", "emergency"])
+
+        self.now = (self.now + timedelta(days=1)).replace(hour=0, minute=1)
+        self.overview()
+        self.info(40000, limit=50000)
+        self.assertFalse(self.alerts()["budget"]["muted"])
+        self.assertEqual(self.delivered_levels("budget"), ["warn", "critical", "emergency", "warn"])
+
+    def test_offline_mute_survives_recovery_and_recurrence(self):
+        self.info()
+        self.advance(601)
+        self.server.maintenance()
+        self.mute("offline_info")
+        self.info()
+        self.assertNotIn("offline_info", self.alerts())
+        self.advance(601)
+        self.server.maintenance()
+        self.assertTrue(self.alerts()["offline_info"]["muted"])
+        self.assertEqual(self.query("SELECT count(*) FROM notification_outbox WHERE rule_type='offline_info'"),
+                         [(1,)])
+
+    def test_existing_daily_mute_survives_upgrade_and_restart(self):
+        self.info(16000)
+        # 模拟旧版本仅将静音写入 alert_states，升级后还要能静音另一档。
+        with closing(db.connect(self.path)) as conn:
+            conn.execute("UPDATE alert_states SET muted_severity='warn' WHERE rule_type='budget'")
+        db.initialize(self.path)
+        self.advance()
+        self.info(20000)
+        self.mute("budget")
+        db.initialize(self.path)
+        self.advance()
+        self.info(20000, limit=50000)
+        self.advance()
+        self.info(40000, limit=50000)
+        self.assertTrue(self.alerts()["budget"]["muted"])
+        self.assertEqual(self.delivered_levels("budget"), ["warn", "critical"])
+
+    def test_plan_switch_keeps_shop_mutes_and_offline_retry(self):
+        self.info(20000)
+        self.mute("budget")
+        self.product(5)
+        self.mute("cold_start_orders")
+        self.overview()
+        self.advance(601)
+        self.can_deliver = False
+        self.info(20000)
+        self.mute("offline_list")
+        retries = "SELECT event_id,status FROM notification_outbox WHERE rule_type='offline_report'"
+        (event_id, status), = self.query(retries)
+        self.assertEqual(status, "pending")
+
+        self.can_deliver = True
+        self.advance()
+        self.info(20000, plan_id=PLAN + 1)
+        alerts = self.alerts()
+        self.assertNotIn("cold_start_orders", alerts)
+        self.assertTrue(alerts["budget"]["muted"])
+        self.assertTrue(alerts["offline_list"]["muted"])
+        self.assertFalse(alerts["offline_report"]["muted"])
+        self.server.maintenance()
+        self.assertEqual(self.query(retries), [(event_id, "sent")])
+        self.product(5, plan_id=PLAN + 1)
+        self.assertTrue(self.alerts()["cold_start_orders"]["muted"])
+        self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
+        self.assertEqual(self.delivered_levels("budget"), ["critical"])
+
     def test_fifth_order_while_still_in_cold_start(self):
         self.info()
         self.product(4)

@@ -96,6 +96,17 @@ CREATE TABLE IF NOT EXISTS alert_states (
     PRIMARY KEY (mall_id, rule_type, goods_id, stat_date)
 );
 
+-- 静音属于店铺、商品、规则和统计日，独立于当前计划及告警级别的变化。
+CREATE TABLE IF NOT EXISTS alert_mutes (
+    mall_id INTEGER NOT NULL, rule_type TEXT NOT NULL, goods_id INTEGER NOT NULL,
+    stat_date TEXT NOT NULL, severity TEXT NOT NULL,
+    PRIMARY KEY (mall_id, rule_type, goods_id, stat_date, severity)
+);
+-- 继承旧库已有的静音。alert_states.muted_severity 继续供看板读取当前级别。
+INSERT OR IGNORE INTO alert_mutes(mall_id,rule_type,goods_id,stat_date,severity)
+    SELECT mall_id,rule_type,goods_id,stat_date,muted_severity
+    FROM alert_states WHERE muted_severity IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS notification_outbox (
     event_id TEXT PRIMARY KEY, stat_date TEXT NOT NULL, mall_id INTEGER NOT NULL,
     rule_type TEXT NOT NULL, goods_id INTEGER NOT NULL, severity TEXT NOT NULL,
