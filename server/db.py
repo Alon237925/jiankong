@@ -14,8 +14,26 @@ def initialize(path):
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        # 旧库里的事件只投递本机。升级后首次开启机器人也不补发历史数据。
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(notification_outbox)")}
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if "webhook_status" not in columns:
+                conn.execute("ALTER TABLE notification_outbox ADD COLUMN webhook_status TEXT NOT NULL DEFAULT 'disabled'")
+                conn.execute("ALTER TABLE notification_outbox ADD COLUMN webhook_retry_count INTEGER NOT NULL DEFAULT 0")
+                conn.execute("ALTER TABLE notification_outbox ADD COLUMN webhook_sent_at INTEGER")
+            conn.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_webhook_pending ON notification_outbox
+                (mall_id,stat_date,rule_type,goods_id,severity) WHERE webhook_status='pending'""")
     finally:
         conn.close()
+
+
+def expire_pending(conn, condition, args):
+    """静音、恢复、切换计划及超时只取消尚未送达的渠道。条件来自固定 SQL。"""
+    conn.execute(f"""UPDATE notification_outbox SET
+        status=CASE WHEN status='pending' THEN 'expired' ELSE status END,
+        webhook_status=CASE WHEN webhook_status='pending' THEN 'expired' ELSE webhook_status END
+        WHERE (status='pending' OR webhook_status='pending') AND ({condition})""", args)
 
 
 def now_ms(conn):
@@ -112,7 +130,9 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     rule_type TEXT NOT NULL, goods_id INTEGER NOT NULL, severity TEXT NOT NULL,
     metric_value INTEGER, title TEXT NOT NULL, body TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'pending', retry_count INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL, sent_at INTEGER
+    created_at INTEGER NOT NULL, sent_at INTEGER,
+    webhook_status TEXT NOT NULL DEFAULT 'disabled', webhook_retry_count INTEGER NOT NULL DEFAULT 0,
+    webhook_sent_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS outbox_due ON notification_outbox (status, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS one_pending ON notification_outbox

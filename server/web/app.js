@@ -33,6 +33,8 @@ let onlyAttention = false;
 let requestNumber = 0;
 let editing;
 let toastTimer;
+let pipWindow;
+let pollTimer;
 const expanded = new Set();
 const watchOnly = new Set();
 
@@ -75,6 +77,7 @@ function notice(text) {
 }
 
 function disconnect(reason) {
+  closeMini();
   requestNumber++;
   token = '';
   connected = false;
@@ -137,7 +140,7 @@ async function refresh() {
 
 function sourceFresh(shop, source) {
   const success = shop['last_' + source + '_success_at'];
-  return shop[source + '_captured_at'] && success && summary.now - success <= TEN_MINUTES
+  return shop[source + '_captured_at'] && success && success >= shop.resumed_at && summary.now - success <= TEN_MINUTES
     && !shop[source + '_error'];
 }
 
@@ -146,12 +149,35 @@ function fresh(shop) {
     !shop.alerts.some(alert => ['page_state', 'platform_delay'].includes(alert.rule_type));
 }
 
+function incomplete(shop) {
+  const c = shop.coverage;
+  return c.partial || c.unknown || c.round < c.watched || c.recent < c.watched;
+}
+
 function level(shop) {
   if (shop.severity && shop.severity !== 'none') return shop.severity;
-  if (!fresh(shop) || shop.coverage.partial || shop.coverage.unknown ||
-      shop.coverage.round < shop.coverage.watched ||
+  if (!fresh(shop) || incomplete(shop) ||
       ['pending', 'missing', 'disabled'].includes(shop.budget_state)) return 'info';
   return 'none';
+}
+
+function alertText(shop, alert) {
+  const previous = ['budget', 'budget_velocity'].includes(alert.rule_type) &&
+    (shop.budget_state === 'missing' || shop.spend_cents == null);
+  return previous ? '上次有效数据 · ' + alert.message : alert.message;
+}
+
+function shopIssue(shop) {
+  const alert = shop.alerts.find(a => a.severity === level(shop));
+  if (alert) return alertText(shop, alert);
+  const late = sources.find(([key]) => !sourceFresh(shop, key));
+  if (late) {
+    const [key, label] = late;
+    const last = shop['last_' + key + '_success_at'];
+    return label + (last ? '上次更新 ' + clock(last) : '待更新');
+  }
+  if (incomplete(shop)) return shop.coverage.unknown ? '名单总数未知' : '商品覆盖不全';
+  return budgetLabel[shop.budget_state] || '部分数据未更新';
 }
 
 function renderStatus() {
@@ -161,9 +187,11 @@ function renderStatus() {
   $('stripTime').textContent = now;
   if (!connected) {
     $('stripStatus').textContent = '服务中断';
-    $('stripAlert').textContent = '保留上次同步数据';
+    $('stripTotals').textContent = '';
+    $('stripAlert').textContent = '数据已过期，等待重新连接';
     $('compact').className = 'strip critical';
   }
+  renderMini();
 }
 
 function renderOverview(shops) {
@@ -194,12 +222,12 @@ function renderOverview(shops) {
 
   const first = shops[0];
   const worst = first ? level(first) : 'info';
-  const reason = first?.alerts.find(a => a.severity === worst)?.message;
   $('compact').className = 'strip ' + worst;
-  $('stripStatus').textContent = first ? severityLabel[worst] + ' · ' + activeCount + '/' + shops.length + ' 店已更新' : '等待店铺上报';
+  $('stripStatus').textContent = first ? severityLabel[worst] + ' · ' + activeCount + '/' + shops.length + ' 店已更新'
+    : summary.paused_shops.length ? '所有店铺已停用监控' : '等待店铺上报';
   $('stripTotals').textContent = first ? basis + ' ' + spending + ' / ' + limit + '  ·  ' + total + ' 单' : '';
   $('stripAlert').textContent = first && worst !== 'none'
-    ? shopTitle(first) + ' · ' + (reason || budgetLabel[first.budget_state] || '部分数据未更新') : '';
+    ? shopTitle(first) + ' · ' + shopIssue(first) : '';
 }
 
 function render() {
@@ -293,10 +321,7 @@ function collection(shop) {
 function alertRow(shop, alert) {
   const row = element('div', 'alert ' + alert.severity);
   const code = alert.goods_id ? ' · #' + alert.goods_id : '';
-  const previousBudget = ['budget', 'budget_velocity'].includes(alert.rule_type) &&
-    (shop.budget_state === 'missing' || shop.spend_cents == null);
-  const message = previousBudget ? '上次有效数据 · ' + alert.message : alert.message;
-  row.append(element('b', '', (rules[alert.rule_type] || '提醒') + code), element('span', '', message));
+  row.append(element('b', '', (rules[alert.rule_type] || '提醒') + code), element('span', '', alertText(shop, alert)));
   if (alert.muted) {
     row.append(element('small', '', '今日已知晓'));
   } else {
@@ -331,7 +356,7 @@ function shopRow(shop) {
   const c = shop.coverage;
   const coverage = stat('本轮名单更新', c.round + ' / ' + c.watched,
     '近 10 分钟覆盖 ' + c.recent + '/' + c.watched);
-  if (c.partial || c.unknown || c.round < c.watched) {
+  if (incomplete(shop)) {
     coverage.append(element('small', 'attention', c.unknown ? '名单总数未知' : '覆盖不全'));
   }
   const controls = element('div', 'row-controls');
@@ -429,12 +454,17 @@ function renderEvents() {
   const log = $('events');
   log.replaceChildren();
   if (!summary.events.length) log.append(element('li', 'items-empty', '暂无通知记录'));
-  const states = { sent: '已发送', pending: '待发送', failed: '发送失败', expired: '已过期' };
+  const states = { disabled: '未启用', sent: '已发送', pending: '待发送', failed: '发送失败', expired: '已过期' };
   for (const entry of summary.events) {
     const row = element('li', 'event ' + entry.severity);
     const label = entry.shop_alias || shopTitle(entry);
+    const delivery = element('div', 'delivery-states');
+    for (const [channel, status] of [['本机', entry.status], ['Webhook', entry.webhook_status]]) {
+      const text = channel === 'Webhook' && status === 'sent' ? '已受理' : states[status] || '未知';
+      delivery.append(element('small', status, channel + ' · ' + text));
+    }
     row.append(element('b', '', entry.title || label), element('span', '', entry.body),
-      element('small', '', [label, clock(entry.created_at), states[entry.status]].join(' · ')));
+      element('small', '', [label, clock(entry.created_at)].join(' · ')), delivery);
     log.append(row);
   }
 }
@@ -505,8 +535,118 @@ function compactMode(compact) {
   $('compact').hidden = !compact;
   localStorage.setItem('compact', compact ? '1' : '0');
 }
+
+// 两个窗口共用一份汇总，由可见的小窗接手轮询，避免后台主标签页的计时器被节流。
+function startPolling() {
+  window.clearInterval(pollTimer);
+  const poll = () => { if (token && summary) refresh(); };
+  if (pipWindow) pipWindow.setInterval(poll, 5000);
+  else pollTimer = window.setInterval(poll, 5000);
+}
+
+function miniControls(opening = false) {
+  for (const action of document.querySelectorAll('[data-pip]')) {
+    action.disabled = opening;
+    action.setAttribute('aria-pressed', !!pipWindow);
+    action.querySelector('span').textContent = pipWindow ? '关闭小窗' : '置顶小窗';
+  }
+}
+
+function renderMini() {
+  if (!pipWindow || pipWindow.closed) return;
+  const doc = pipWindow.document;
+  const tone = levels.find(name => $('compact').classList.contains(name));
+  doc.querySelector('.mini').className = 'mini ' + tone;
+  doc.getElementById('miniStatus').textContent = $('stripStatus').textContent;
+  doc.getElementById('miniTime').textContent = (connected ? '同步 ' : '最后同步 ') + $('stripTime').textContent;
+  const shops = summary.shops;
+  const empty = summary.paused_shops.length ? '可回到看板恢复店铺监控' : '请在扩展中指定监控页签';
+  doc.getElementById('miniTotals').textContent = connected
+    ? $('stripTotals').textContent || empty : '数据已过期，等待重新连接';
+  doc.getElementById('miniDetail').textContent = connected
+    ? $('stripAlert').textContent || (shops.length ? '暂无告警' : '') : '请检查本机服务是否运行';
+  const issues = [];
+  const stale = shops.filter(shop => sources.some(([key]) => {
+    const last = shop['last_' + key + '_success_at'];
+    return last && summary.now - last > TEN_MINUTES;
+  })).length;
+  const partial = shops.filter(incomplete).length;
+  if (stale) issues.push(stale + ' 店数据过期');
+  if (partial) issues.push(partial + ' 店覆盖不全');
+  if (shops.length && !issues.length) {
+    const watched = shops.map(shop => shop.coverage);
+    const count = sum(watched, 'watched');
+    issues.push(count ? '名单已更新 ' + sum(watched, 'round') + '/' + count : '暂无监控商品');
+  }
+  doc.getElementById('miniCoverage').textContent = connected && issues.length ? issues.join(' · ') : '全店额度监控';
+}
+
+function closeMini() {
+  if (!pipWindow) return;
+  const win = pipWindow;
+  pipWindow = null;
+  win.close();
+  miniControls();
+  startPolling();
+}
+
+async function toggleMini() {
+  if (pipWindow) return closeMini();
+  if (!window.documentPictureInPicture?.requestWindow) {
+    notice('当前浏览器不支持置顶小窗，可使用精简状态条。');
+    return;
+  }
+  miniControls(true);
+  try {
+    const win = await window.documentPictureInPicture.requestWindow({ width: 390, height: 138 });
+    if (!summary) return win.close();
+    pipWindow = win;
+    win.addEventListener('pagehide', () => {
+      if (win === pipWindow) closeMini();
+    }, { once: true });
+    const doc = win.document;
+    doc.documentElement.lang = 'zh-CN';
+    doc.title = '全店额度监控';
+    const style = doc.createElement('style');
+    // 复用已加载的本机样式，断线时也能打开并读到上次同步时间。
+    style.textContent = Array.from(document.styleSheets[0].cssRules, rule => rule.cssText).join('\n');
+    doc.head.append(style);
+    doc.body.append(doc.importNode($('miniTemplate').content, true));
+    doc.querySelector('.mini').addEventListener('click', () => {
+      compactMode(false);
+      window.focus();
+      closeMini();
+    });
+    renderMini();
+    startPolling();
+  } catch {
+    closeMini();
+    notice('无法打开置顶小窗，请在 Chrome 看板中重试或使用精简状态条。');
+  } finally {
+    miniControls();
+  }
+}
+
+for (const action of document.querySelectorAll('[data-pip]')) {
+  action.addEventListener('click', toggleMini);
+}
+$('testWebhook').addEventListener('click', async event => {
+  const control = event.currentTarget;
+  const label = control.querySelector('span');
+  control.disabled = true;
+  label.textContent = '正在发送…';
+  try {
+    const result = await request('test-webhook', {});
+    if (token) notice(result.ok ? '机器人已受理测试推送。' : '测试推送未受理，请检查推送配置。');
+  } catch (error) {
+    if (token) notice(error.status ? error.message : '测试推送失败，请检查本机服务。');
+  } finally {
+    label.textContent = '发送测试推送';
+    control.disabled = false;
+  }
+});
 $('collapse').addEventListener('click', () => compactMode(true));
-$('compact').addEventListener('click', () => compactMode(false));
+$('expandBoard').addEventListener('click', () => compactMode(false));
 $('openEvents').addEventListener('click', () => {
   renderEvents();
   $('eventLog').showModal();
@@ -529,4 +669,4 @@ $('connect').addEventListener('submit', async event => {
 });
 compactMode(localStorage.getItem('compact') === '1');
 if (token) refresh();
-setInterval(() => { if (token && summary) refresh(); }, 5000);
+startPolling();

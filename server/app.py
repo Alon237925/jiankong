@@ -10,11 +10,12 @@ import sys
 import threading
 
 if __package__:
-    from . import db, notifier, rules
+    from . import db, notifier, rules, webhook
 else:
     import db
     import notifier
     import rules
+    import webhook
 
 
 ROOT = Path(__file__).resolve().parent
@@ -22,7 +23,7 @@ EXTENSION_ID = "hfaecenacbbimofohjoppgkmagfpcopc"
 EXTENSION_ORIGIN = "chrome-extension://" + EXTENSION_ID
 ASSETS = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
-WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias")
+WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias", "/api/test-webhook")
 
 
 def load_config():
@@ -74,7 +75,7 @@ class Monitor(http.server.ThreadingHTTPServer):
 
     def dispatch(self, conn, retry=False):
         with self.send_lock:
-            notifier.dispatch(conn, self.now(conn), self.config, self.sender, retry)
+            notifier.dispatch(conn, self.now, self.config, self.sender, retry)
 
     def flush_notifications(self):
         if not self.delivery_ready.is_set():
@@ -95,6 +96,54 @@ class Monitor(http.server.ThreadingHTTPServer):
                 # 已提交的待发记录仍可由每分钟的维护任务取回。
                 log_worker_error("通知派发", error)
 
+    def send_heartbeat(self, conn):
+        interval = self.config.get("heartbeat_interval_minutes", 0) * rules.MINUTE
+        now = self.now(conn)
+        if interval <= 0 or now - self.last_heartbeat_push < interval:
+            return
+        if not rules.in_business_hours(now, self.config):
+            return
+        # 错过多轮也只发当前摘要，失败后等下一周期。网络请求在读事务结束后进行。
+        self.last_heartbeat_push = now
+        with conn:
+            conn.execute("BEGIN")
+            summary = rules.Engine(conn, now, self.config, self.active_since).summary()
+        for text in notifier.heartbeat_messages(summary):
+            now = self.now(conn)
+            if not rules.in_business_hours(now, self.config):
+                break
+            try:
+                if not webhook.send(self.config, text, now):
+                    raise webhook.Rejected()
+            except Exception as error:
+                log_worker_error("定时心跳", error)
+
+    def flush_webhooks(self):
+        if not self.webhook_ready.is_set():
+            return
+        self.webhook_ready.clear()
+        retry = self.webhook_retry.is_set()
+        if retry:
+            self.webhook_retry.clear()
+        with contextlib.closing(db.connect(self.db_path)) as conn:
+            def send(text):
+                return webhook.send(self.config, text, self.now(conn))
+
+            notifier.dispatch(conn, self.now, self.config, send, retry, remote=True)
+            if retry:
+                self.send_heartbeat(conn)
+
+    def run_webhooks(self, stop):
+        # 机器人请求不占用本机提示音的派发锁，也不占用掉线扫描线程。
+        while not stop.is_set():
+            self.webhook_ready.wait()
+            if stop.is_set():
+                return
+            try:
+                self.flush_webhooks()
+            except Exception as error:
+                log_worker_error("手机推送", error)
+
     def maintenance(self):
         conn = db.connect(self.db_path)
         try:
@@ -105,6 +154,9 @@ class Monitor(http.server.ThreadingHTTPServer):
             except Exception as error:
                 # 扫描事务已经回滚，本轮仍可重试此前提交的通知。
                 log_worker_error("掉线扫描", error)
+            if webhook.enabled(self.config):
+                self.webhook_retry.set()
+                self.webhook_ready.set()
             self.dispatch(conn, retry=True)
         finally:
             conn.close()
@@ -163,6 +215,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return 401
         return 0
 
+    def test_webhook(self, conn):
+        config = self.server.config
+        if not webhook.enabled(config):
+            self.respond(400, {"ok": False, "error": "请在本机配置中启用 Webhook 并填写地址，然后重启服务。"})
+            return
+        # 请求方不能指定接收地址或正文。错误响应不包含平台回执、URL 或异常内容。
+        try:
+            sent = webhook.send(config, "全店托管 · 测试推送\n本机服务在线，机器人连接测试。", self.server.now(conn))
+        except Exception as error:
+            log_worker_error("测试推送", error)
+            sent = False
+        if sent:
+            self.respond(200, {"ok": True})
+        else:
+            self.respond(502, {"ok": False, "error": "测试推送未受理，请检查网络、机器人类型、地址及安全设置。"})
+
     def handle_request(self):
         self.path = self.path.partition("?")[0]
         status = self.authorize()
@@ -198,6 +266,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 if not isinstance(data, dict):
                     raise ValueError("请求体应为对象")
+                if self.path == "/api/test-webhook":
+                    self.test_webhook(conn)
+                    return
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
                     engine = self.server.engine(conn)
@@ -207,6 +278,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         engine.manage(self.path, data)
                 # 上报已提交。唤醒通知线程，不让系统通知耗时占用扩展的上报超时窗口。
                 self.server.delivery_ready.set()
+                if webhook.enabled(self.server.config):
+                    self.server.webhook_ready.set()
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             self.respond(400, {"ok": False, "error": str(error)})
             return
@@ -225,10 +298,15 @@ def create_server(config, db_path, clock=None, sender=None):
     server.clock = clock
     with contextlib.closing(db.connect(db_path)) as conn:
         server.last_beat = server.now(conn)
+        if not webhook.enabled(config):
+            conn.execute("UPDATE notification_outbox SET webhook_status='expired' WHERE webhook_status='pending'")
+    server.last_heartbeat_push = server.last_beat
     server.active_since = {None: server.last_beat}
     server.send_lock = threading.Lock()
     server.delivery_ready = threading.Event()
-    server.sender = sender or (lambda event: notifier.deliver(event, config))
+    server.webhook_ready = threading.Event()
+    server.webhook_retry = threading.Event()
+    server.sender = sender or notifier.system_notification
     return server
 
 
@@ -240,8 +318,10 @@ def main(open_dashboard=False):
         stop = threading.Event()
         worker = threading.Thread(target=server.run_maintenance, args=(stop,), daemon=True)
         sender = threading.Thread(target=server.run_notifications, args=(stop,), daemon=True)
+        mobile = threading.Thread(target=server.run_webhooks, args=(stop,), daemon=True)
         worker.start()
         sender.start()
+        mobile.start()
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"本机看板 {url}  按 Ctrl+C 停止", flush=True)
         try:
@@ -256,8 +336,10 @@ def main(open_dashboard=False):
         finally:
             stop.set()
             server.delivery_ready.set()
+            server.webhook_ready.set()
             worker.join()
             sender.join()
+            mobile.join()
 
 
 if __name__ == "__main__":

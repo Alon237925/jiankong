@@ -1,13 +1,15 @@
 """本机 HTTP 集成测试。使用临时数据库、虚构数据、可控时间与内存通知接收器。"""
 
+import io
 import json
 import tempfile
 import threading
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest.mock import patch
 
 from server import app, db
 
@@ -444,6 +446,183 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT retry_count FROM notification_outbox WHERE event_id=?",
                                     (repeat_id,)), [(2,)])
         self.assertEqual(sum(row[2] == repeat_id for row in self.attempts), 3)  # 首次 + 2 次重试
+
+    def enable_webhook(self, **options):
+        self.server.config.update(webhook_enabled=True, webhook_url="https://bot.invalid/test", **options)
+
+    @patch("server.webhook.send", return_value=True)
+    def test_webhook_test_push_requires_same_origin_admin(self, send):
+        self.enable_webhook()
+        path = "/api/test-webhook"
+        for token in (None, "wrong", REPORT):
+            self.request(path, {}, token, self.origin, denied=True)
+        self.request(path, {}, ADMIN, denied=True)
+        self.request(path, {}, ADMIN, "https://invalid.example", denied=True)
+        send.assert_not_called()
+        self.request(path, {}, ADMIN, self.origin)
+        send.assert_called_once()
+
+    @patch("server.webhook.send", side_effect=[False, True])
+    def test_webhook_retry_does_not_repeat_local_notification(self, send):
+        self.enable_webhook()
+        self.info(21568)
+        self.server.flush_webhooks()
+        sql = "SELECT status, retry_count, webhook_status, webhook_retry_count FROM notification_outbox"
+        self.assertEqual(self.query(sql), [("sent", 0, "pending", 1)])
+        self.assertIn("¥215.68", send.call_args.args[1])
+        self.advance()
+        self.server.maintenance()
+        self.server.flush_webhooks()
+        self.assertEqual(self.query(sql), [("sent", 0, "sent", 1)])
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(self.delivered_levels("budget"), ["critical"])
+
+    @patch("server.webhook.send", return_value=False)
+    def test_webhook_retry_limit_and_ttl_preserve_local_receipt(self, send):
+        self.enable_webhook(notification_max_retries=1, notification_ttl_seconds=120)
+        self.info(20000)
+        self.server.flush_webhooks()
+        self.advance()
+        self.info(20000)  # 同一档重报不应触发重试或另行入队。
+        self.server.flush_webhooks()
+        send.assert_called_once()
+        self.maintenance_and_push()
+        self.advance()
+        self.info(21000)  # 下一档仍独立投递。
+        self.server.flush_webhooks()
+        self.advance(121)
+        self.maintenance_and_push()
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(self.query("""SELECT status,webhook_status FROM notification_outbox
+            ORDER BY created_at"""), [("sent", "failed"), ("sent", "expired")])
+        self.assertEqual(self.delivered_levels("budget"), ["critical", "critical"])
+
+    @patch("server.webhook.send", return_value=True)
+    def test_local_retry_does_not_repeat_webhook(self, send):
+        self.enable_webhook()
+        self.can_deliver = False
+        self.info(20000)
+        self.server.flush_webhooks()
+        sql = "SELECT status, retry_count, webhook_status, webhook_retry_count FROM notification_outbox"
+        self.assertEqual(self.query(sql), [("pending", 1, "sent", 0)])
+        self.can_deliver = True
+        self.advance()
+        self.server.maintenance()
+        self.server.flush_webhooks()
+        self.assertEqual(self.query(sql), [("sent", 1, "sent", 0)])
+        self.assertEqual(self.delivered_levels("budget"), ["critical", "critical"])
+        send.assert_called_once()
+
+    @patch("server.webhook.send", return_value=True)
+    def test_webhook_masks_amounts_and_omits_product_name(self, send):
+        self.enable_webhook(webhook_mask_amounts=True)
+        self.info()
+        self.request("/api/shop-alias", dict(mall_id=MALL, shop_alias="晨光店"), origin=self.origin)
+        self.advance()
+        self.info(21568)
+        self.product(orders=5)
+        self.server.flush_webhooks()
+        self.assertEqual(send.call_count, 2)
+        text = "\n".join(call.args[1] for call in send.call_args_list)
+        self.assertIn("晨光店", text)
+        self.assertIn("107.84%", text)
+        self.assertIn("5 单", text)
+        for value in ("¥", "215.68", "200.00", "15.68", "虚构商品"):
+            self.assertNotIn(value, text)
+
+    def maintenance_and_push(self):
+        self.server.maintenance()
+        self.server.flush_webhooks()
+
+    @patch("server.webhook.send", return_value=True)
+    def test_heartbeat_interval_and_business_hours(self, send):
+        self.enable_webhook(business_hours=[15, 8])  # 北京时间，跨午夜
+        self.advance(59 * 60)
+        self.info()
+        self.overview()
+        self.product()
+        self.server.config["heartbeat_interval_minutes"] = 2
+        self.maintenance_and_push()  # 14:59，已到间隔但未营业
+        send.assert_not_called()
+        self.advance()
+        self.maintenance_and_push()
+        send.assert_called_once()
+        text = send.call_args.args[1]
+        self.assertIn("本机服务在线", text)
+        self.assertIn("已更新 1/1 店", text)
+        self.assertIn("监控正常", text)
+        self.advance()
+        self.maintenance_and_push()
+        send.assert_called_once()
+        self.advance()
+        self.maintenance_and_push()
+        self.assertEqual(send.call_count, 2)
+        self.server.config["heartbeat_interval_minutes"] = 0
+        self.advance(120)
+        self.maintenance_and_push()
+        self.assertEqual(send.call_count, 2)
+
+    @patch("server.webhook.send", return_value=True)
+    def test_heartbeat_coverage_is_independent_of_update_count(self, send):
+        self.enable_webhook(heartbeat_interval_minutes=1)
+        self.info(hosted=2)
+        self.overview()
+        self.report("item_list", list_meta=dict(page_no=1, total_ad_num=2, returned_ad_num=1),
+                    items=[dict(goods_id=GOODS, data_accumulation_status=2, order_num=4, net_order_num=3)])
+        self.advance()
+        self.maintenance_and_push()
+        text = send.call_args.args[1]
+        self.assertIn("已更新 1/1 店", text)
+        self.assertIn("覆盖不全", text)
+        self.assertNotIn("监控正常", text)
+
+    @patch("server.webhook.send", return_value=True)
+    def test_heartbeat_resumed_shop_waits_for_new_data(self, send):
+        self.enable_webhook(heartbeat_interval_minutes=1)
+        self.info(24000)
+        self.overview()
+        self.product()
+        self.set_monitored(False)
+        self.advance()
+        self.set_monitored(True)
+        self.maintenance_and_push()
+        send.assert_called_once()
+        text = send.call_args.args[1]
+        self.assertIn("已更新 0/1 店", text)
+        self.assertIn("预算待更新", text)
+        self.assertNotIn("监控正常", text)
+
+    @patch("server.webhook.send", return_value=True)
+    def test_heartbeat_lists_all_affected_shops(self, send):
+        self.enable_webhook(heartbeat_interval_minutes=1)
+        self.info()
+        self.overview()
+        self.product()
+        self.advance(11 * 60)
+        for mall, name, limit, spend in [(102, "二店", 20000, 20000), (103, "三店", None, 5000)]:
+            self.info(spend=spend, limit=limit, mall_id=mall)
+            self.overview(mall_id=mall)
+            self.product(mall_id=mall)
+            self.request("/api/shop-alias", dict(mall_id=mall, shop_alias=name), origin=self.origin)
+        self.request("/api/shop-alias", dict(mall_id=MALL, shop_alias="一店"), origin=self.origin)
+        self.maintenance_and_push()
+        text = send.call_args.args[1]
+        for value in ("本机服务在线", "已更新 1/3 店", "一店", "报表掉线", "14:00",
+                      "二店", "预算告警", "三店", "字段异常"):
+            self.assertIn(value, text)
+        self.assertNotIn("监控正常", text)
+
+    @patch("server.webhook.send", side_effect=[TimeoutError("虚构店名和机器人地址"), True])
+    def test_heartbeat_failure_logs_type_and_next_interval_still_runs(self, send):
+        self.enable_webhook(heartbeat_interval_minutes=1)
+        self.advance()
+        with redirect_stderr(io.StringIO()) as log:
+            self.maintenance_and_push()
+        self.assertIn("TimeoutError", log.getvalue())
+        self.assertNotIn("虚构店名和机器人地址", log.getvalue())
+        self.advance()
+        self.maintenance_and_push()
+        self.assertEqual(send.call_count, 2)
 
     def listing(self, *items, hosted=None):
         """按 (商品, 单数, 阶段) 上报预算和完整列表。hosted 为预算接口给出的托管总数。"""

@@ -19,6 +19,8 @@
     <symbol id="unfold" viewBox="0 0 24 24"><path d="m8 7 4-4 4 4M8 17l4 4 4-4M4 12h16"/></symbol>
     <symbol id="exit" viewBox="0 0 24 24"><path d="M12 4H4v16h8M10 12h11m-4-4 4 4-4 4"/></symbol>
     <symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-3v5l3 2"/></symbol>
+    <symbol id="pip" viewBox="0 0 24 24"><path d="M8 20H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v3"/><rect x="11" y="12" width="11" height="8" rx="1.5"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8-8-3Zm8 3L21 3"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="chevronRight" viewBox="0 0 24 24"><path d="M3 12h18m-6-6 6 6-6 6"/></symbol>
@@ -75,10 +77,13 @@
   </main>
 
   <main id="dashboard" hidden>
-    <button id="compact" class="strip" type="button" title="展开看板" hidden>
-      <span id="stripStatus"></span><span id="stripTotals"></span><span id="stripAlert"></span>
-      <time id="stripTime"></time><svg aria-hidden="true" class="icon"><use href="#unfold"/></svg>
-    </button>
+    <div id="compact" class="strip" hidden>
+      <button id="expandBoard" class="strip-content" type="button" title="展开看板">
+        <span id="stripStatus"></span><span id="stripTotals"></span><span id="stripAlert"></span>
+        <time id="stripTime"></time><svg aria-hidden="true" class="icon"><use href="#unfold"/></svg>
+      </button>
+      <button type="button" data-pip aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#pip"/></svg><span>置顶小窗</span></button>
+    </div>
     <div id="expanded">
       <header>
         <div class="container navigation">
@@ -86,6 +91,7 @@
           <div class="actions">
             <span id="connection" role="status"></span>
             <button id="refresh" class="icon-button" title="刷新看板" aria-label="刷新看板"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg></button>
+            <button type="button" data-pip class="outline" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#pip"/></svg><span>置顶小窗</span></button>
             <button id="collapse" class="outline"><svg class="icon" aria-hidden="true"><use href="#fold"/></svg>精简状态条</button>
             <button id="logout" class="icon-button" title="退出并清除浏览器中的管理密钥" aria-label="退出并清除浏览器中的管理密钥"><svg class="icon" aria-hidden="true"><use href="#exit"/></svg></button>
           </div>
@@ -95,7 +101,10 @@
         <div class="heading">
           <h1>今日总览</h1>
           <time id="date"></time>
-          <button id="openEvents" class="outline"><svg class="icon" aria-hidden="true"><use href="#history"/></svg>通知记录</button>
+          <div class="delivery-actions">
+            <button id="testWebhook" type="button" class="outline"><svg class="icon" aria-hidden="true"><use href="#send"/></svg><span>发送测试推送</span></button>
+            <button id="openEvents" class="outline"><svg class="icon" aria-hidden="true"><use href="#history"/></svg>通知记录</button>
+          </div>
         </div>
         <section class="metrics" aria-label="今日汇总">
           <div class="metric">
@@ -139,6 +148,15 @@
       </div>
     </div>
   </main>
+
+  <template id="miniTemplate">
+    <button class="mini" type="button" title="返回主看板">
+      <span class="mini-head"><strong id="miniStatus"></strong><time id="miniTime"></time></span>
+      <span id="miniTotals"></span>
+      <span id="miniDetail"></span>
+      <span class="mini-foot"><span id="miniCoverage"></span><span>返回看板 ↗</span></span>
+    </button>
+  </template>
 
   <dialog id="editor" aria-labelledby="editTitle">
     <form id="editForm">

@@ -3,9 +3,10 @@ import json
 import secrets
 
 if __package__:
-    from . import db
+    from . import db, webhook
 else:
     import db
+    import webhook
 
 
 MINUTE = 60_000
@@ -16,6 +17,12 @@ INFO_FIELDS = ("enable_status", "budget_limit_cents", "plan_cash_spend_cents",
                "remain_ratio_bp", "is_over_deducted", "alert_type", "plan_total_ad_num")
 REPORT_FIELDS = ("report_cash_spend_cents", "coupon_spend_cents", "marketing_spend_cents",
                  "total_orders", "net_orders")
+
+
+def in_business_hours(now, config):
+    start, end = config.get("business_hours", [0, 24])
+    hour = (now // 3600000 + 8) % 24
+    return start <= hour < end if start < end else hour >= start or hour < end
 
 
 def yuan(cents):
@@ -105,24 +112,26 @@ class Engine:
                 last_observed_value=excluded.last_observed_value, updated_at=excluded.updated_at,
                 muted_severity=excluded.muted_severity
         """, (*key, level, message, value, self.now, level if muted else None))
+        match = "mall_id=? AND rule_type=? AND goods_id=? AND stat_date=?"
         if level != prev:
-            self.conn.execute("""UPDATE notification_outbox SET status='expired'
-                WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND status='pending'""", key)
+            db.expire_pending(self.conn, match, key)
         if muted or not (escalate or repeat):
             return
-        # 重试耗尽的同一档提醒不应随每次采集重新入队。
-        if repeat and self.one("""SELECT 1 FROM notification_outbox
-            WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?
-            AND status IN ('failed','expired') AND metric_value >= ? AND created_at >= ?""",
-            (*key, level, value - (value - old["last_notified_value"]) % step, old["last_notified_at"])):
-            return
+        if repeat:
+            # 两路都未成功时沿用已有待发记录，重试耗尽的同一档也不再入队。
+            threshold = value - (value - old["last_notified_value"]) % step
+            if self.one(f"""SELECT 1 FROM notification_outbox WHERE {match} AND severity=?
+                AND sent_at IS NULL AND webhook_sent_at IS NULL
+                AND (status='pending' OR webhook_status='pending' OR (metric_value>=? AND created_at>=?))""",
+                (*key, level, threshold, old["last_notified_at"])):
+                return
+            # 一路已成功且达到下一档时，落后的渠道只需投递最新一档。
+            db.expire_pending(self.conn, match, key)
         self.conn.execute("""
             INSERT INTO notification_outbox(mall_id,rule_type,goods_id,stat_date,event_id,
-                severity,metric_value,title,body,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(mall_id,stat_date,rule_type,goods_id,severity) WHERE status='pending'
-            DO NOTHING
+                severity,metric_value,title,body,created_at,webhook_status) VALUES (?,?,?,?,?,?,?,?,?,?,?)
         """, (*key, secrets.token_hex(16), level, value, "全店托管 · " + shop["shop_alias"],
-              message, self.now))
+              message, self.now, "pending" if webhook.enabled(self.config) else "disabled"))
 
     def budget(self, shop, snapshot=False):
         limit = shop["budget_limit_cents"]
@@ -327,9 +336,7 @@ class Engine:
             self.alert(shop, "offline_" + name, "info" if offline else "none",
                        label + "超过 10 分钟未成功更新")
         delayed = []
-        start, end = self.config.get("business_hours", [0, 24])
-        hour = (self.now // 3600000 + 8) % 24
-        if (start <= hour < end if start < end else hour >= start or hour < end):
+        if in_business_hours(self.now, self.config):
             for name in ("report", "list"):
                 at = db.platform_ms(self.conn, shop[name + "_platform_updated_at"])
                 # 启动、唤醒或恢复监控后尚未重新取数，旧的平台时间不能说明平台延迟。
@@ -364,8 +371,7 @@ class Engine:
         self.conn.execute("DELETE FROM shop_daily_state WHERE mall_id=? AND stat_date=?", key)
         self.conn.execute("""DELETE FROM alert_states
             WHERE mall_id=? AND stat_date=? AND rule_type NOT GLOB 'offline_*'""", key)
-        self.conn.execute("""UPDATE notification_outbox SET status='expired'
-            WHERE mall_id=? AND stat_date=? AND status='pending' AND rule_type NOT GLOB 'offline_*'""", key)
+        db.expire_pending(self.conn, "mall_id=? AND stat_date=? AND rule_type NOT GLOB 'offline_*'", key)
         self.conn.execute("DELETE FROM watchlist WHERE mall_id=? AND watch_mode='auto_stage1'", (mall,))
         self.conn.execute("UPDATE watchlist SET last_known_stage=NULL,last_seen_at=NULL WHERE mall_id=?", (mall,))
         self.conn.execute("INSERT INTO shop_daily_state(mall_id,stat_date,plan_id) VALUES (?,?,?)",
@@ -482,9 +488,7 @@ class Engine:
             raise ValueError("提醒已更新，请重新查看")
         self.conn.execute("""INSERT OR IGNORE INTO alert_mutes
             (mall_id,rule_type,goods_id,stat_date,severity) VALUES (?,?,?,?,?)""", key)
-        self.conn.execute("""UPDATE notification_outbox SET status='expired'
-            WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?
-            AND status='pending'""", key)
+        db.expire_pending(self.conn, "mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?", key)
 
     def set_monitored(self, mall, enabled):
         if type(enabled) is not bool:
@@ -498,8 +502,7 @@ class Engine:
             return
         # 当日静音独立保存在 alert_mutes，恢复监控后仍有效。
         self.conn.execute("DELETE FROM alert_states WHERE mall_id=? AND stat_date=?", (mall, self.date))
-        self.conn.execute("""UPDATE notification_outbox SET status='expired'
-            WHERE mall_id=? AND status='pending'""", (mall,))
+        db.expire_pending(self.conn, "mall_id=?", (mall,))
 
     def manage(self, path, data):
         mall = identity(data["mall_id"])
@@ -561,6 +564,8 @@ class Engine:
         shops = []
         for row in self.conn.execute("SELECT mall_id FROM shop_registry WHERE is_monitored=1 ORDER BY mall_id"):
             shop = dict(self.shop(row["mall_id"]))
+            # 停用时清除了告警，恢复前的快照不能证明店铺当前正常。
+            shop["resumed_at"] = self.active_since.get(shop["mall_id"], 0)
             shop["items"], shop["coverage"] = self.items_and_coverage(shop)
             shop.pop("pending_info", None)
             shop["budget_state"] = budget_state(shop)
