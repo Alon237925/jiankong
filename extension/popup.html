@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>全店额度监控</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="popup.js" defer></script>
+</head>
+<body class="popup">
+  <header>
+    <img src="icon.png" width="34" height="34" alt="">
+    <h1>全店额度监控</h1>
+    <button id="settings" class="text-button">设置</button>
+  </header>
+  <main>
+    <section class="card">
+      <div class="status-heading">
+        <strong>当前页签</strong>
+        <span class="badge" id="status" role="status">读取中</span>
+      </div>
+      <dl>
+        <div><dt>托管预算</dt><dd id="info">—</dd></div>
+        <div><dt>成交总览</dt><dd id="range_report">—</dd></div>
+        <div><dt>商品列表</dt><dd id="item_list">—</dd></div>
+      </dl>
+    </section>
+    <p class="note" id="note" aria-live="polite"></p>
+    <button id="toggle" class="primary" disabled>设为监控页签</button>
+    <button id="open" class="secondary">打开本机看板 <span aria-hidden="true">↗</span></button>
+  </main>
+</body>
+</html>

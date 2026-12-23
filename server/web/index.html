@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>全店额度监控 · 本机看板</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="brand" viewBox="0 0 40 40">
+      <rect width="40" height="40" rx="11" fill="#08765b"/>
+      <path d="M10 25V16l4-6h12l4 6v11a3 3 0 0 1-3 3H15" stroke="white" stroke-width="2.5" stroke-linejoin="round" fill="none"/>
+      <path d="m6 23 8 0 3-5 4 8 3-5h10" fill="none" stroke="#a1f7cd" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="reload" viewBox="0 0 24 24"><path d="M21 10a9 9 0 1 0-2 8M21 4v6h-6"/></symbol>
+    <symbol id="fold" viewBox="0 0 24 24"><path d="M8 3l4 4 4-4M8 21l4-4 4 4M4 12h16"/></symbol>
+    <symbol id="unfold" viewBox="0 0 24 24"><path d="m8 7 4-4 4 4M8 17l4 4 4-4M4 12h16"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M12 4H4v16h8M10 12h11m-4-4 4 4-4 4"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-3v5l3 2"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="chevronRight" viewBox="0 0 24 24"><path d="M3 12h18m-6-6 6 6-6 6"/></symbol>
+    <symbol id="shop" viewBox="0 0 24 24"><path d="M4 12v9h16v-9M2 9l2-6h16l2 6a3.33 3.33 0 0 1-6.66 0A3.34 3.34 0 0 1 8.66 9 3.33 3.33 0 0 1 2 9ZM9 21v-5h6v5"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h9m4 0h5"/><circle cx="10" cy="7" r="2.5"/><circle cx="14" cy="17" r="2.5"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></symbol>
+    <symbol id="key" viewBox="0 0 24 24"><path d="M9.1 14.9a6 6 0 1 1 2 2.5L8.5 20H4v-4Z"/><circle cx="16" cy="9" r="1"/></symbol>
+  </svg>
+
+  <main id="login">
+    <div class="login-frame">
+      <section class="identity">
+        <div class="wordmark"><svg aria-hidden="true"><use href="#brand"/></svg>全店额度监控</div>
+        <div class="intro">
+          <h1>全店托管<br>实时看板</h1>
+          <p>集中查看各店花费、预算进度<br>和冷启动商品的成交情况。</p>
+        </div>
+        <svg class="illustration" aria-hidden="true" viewBox="0 0 400 180" fill="none">
+          <path d="M-8 168 184 72l224 112M86 193l162-79 164 79M-8 130 191 30l224 111M12 191l151-79 130 65" stroke="#487779"/>
+          <path d="m13 167 95-46 62 30 117-58 57 27 66-32" stroke="#65d6ae" stroke-width="2.2" stroke-linejoin="round"/>
+          <g fill="#9ff2ca" stroke="#143d40" stroke-width="3">
+            <circle cx="108" cy="121" r="5"/><circle cx="170" cy="151" r="5"/><circle cx="287" cy="93" r="5"/><circle cx="344" cy="120" r="5"/>
+          </g>
+          <g stroke="#163e40" stroke-width="2" stroke-linejoin="round">
+            <path d="m62 63 47 23 45-22v37l-46 22-46-22Z" fill="#e1f6ea"/>
+            <path d="m108 86 46-22v37l-46 22Z" fill="#5fa698"/>
+            <path d="m74 107 12 6V88l-12-6Z" fill="#28776b"/>
+            <path d="m92 90 10 5v12l-10-5Z" fill="#78c9ab"/>
+            <path d="m62 63 46-23 46 24-46 22Z" fill="#daf6e7"/>
+            <path d="m62 63 13-13 45 23-12 13Z" fill="#8ce4bc"/>
+            <path d="m108 86 12-13 34-9-46 22Z" fill="#429b88"/>
+            <path d="M62 63v5a6 6 0 0 0 12 6 6 6 0 0 0 12 6 6 6 0 0 0 11 5.5 6 6 0 0 0 11 5.5v-5Z" fill="#afefcf"/>
+            <path d="m269 14 36 17v59l-36-17Z" fill="#b6f0d0"/>
+            <path d="m305 31 11-5v59l-11 5Z" fill="#58a192"/>
+            <path d="m269 14 10-5 37 17-11 5Z" fill="#fff7d7"/>
+          </g>
+          <path d="M277 67V51m10 21V46m10 31V38" stroke="#11735d" stroke-width="5"/>
+          <path d="M184 76v23m-9-12 19 1M241 31v12m-6-6h12M51 29v8m-4-4h8" stroke="#94ddbd" stroke-width="1.7"/>
+        </svg>
+      </section>
+      <form id="connect">
+        <h2>连接本机服务</h2>
+        <p>使用本机服务首次启动时显示的管理密钥。</p>
+        <label for="token">管理密钥 <code>admin_token</code></label>
+        <div class="secret">
+          <svg class="icon" aria-hidden="true"><use href="#key"/></svg>
+          <input id="token" type="password" required placeholder="粘贴管理密钥" autocomplete="off">
+        </div>
+        <p role="alert" class="error" id="loginError"></p>
+        <button class="primary" type="submit">进入看板 <svg class="icon" aria-hidden="true"><use href="#chevronRight"/></svg></button>
+        <p class="footnote">密钥保存在当前浏览器。可在本机的 <code>server/config.json</code> 中找到它。</p>
+      </form>
+    </div>
+  </main>
+
+  <main id="dashboard" hidden>
+    <button id="compact" class="strip" type="button" title="展开看板" hidden>
+      <span id="stripStatus"></span><span id="stripTotals"></span><span id="stripAlert"></span>
+      <time id="stripTime"></time><svg aria-hidden="true" class="icon"><use href="#unfold"/></svg>
+    </button>
+    <div id="expanded">
+      <header>
+        <div class="container navigation">
+          <div class="wordmark"><svg aria-hidden="true"><use href="#brand"/></svg>全店额度监控</div>
+          <div class="actions">
+            <span id="connection" role="status"></span>
+            <button id="refresh" class="icon-button" title="刷新看板" aria-label="刷新看板"><svg class="icon" aria-hidden="true"><use href="#reload"/></svg></button>
+            <button id="collapse" class="outline"><svg class="icon" aria-hidden="true"><use href="#fold"/></svg>精简状态条</button>
+            <button id="logout" class="icon-button" title="退出并清除浏览器中的管理密钥" aria-label="退出并清除浏览器中的管理密钥"><svg class="icon" aria-hidden="true"><use href="#exit"/></svg></button>
+          </div>
+        </div>
+      </header>
+      <div class="container page">
+        <div class="heading">
+          <h1>今日总览</h1>
+          <time id="date"></time>
+          <button id="openEvents" class="outline"><svg class="icon" aria-hidden="true"><use href="#history"/></svg>通知记录</button>
+        </div>
+        <section class="metrics" aria-label="今日汇总">
+          <div class="metric">
+            <span id="basis"></span>
+            <strong id="spend"></strong>
+            <small id="budget"></small>
+          </div>
+          <div class="metric">
+            <span>今日成交</span>
+            <strong id="orders"></strong>
+            <small id="net"></small>
+          </div>
+          <div class="metric">
+            <span>已更新店铺</span>
+            <strong id="fresh"></strong>
+            <small id="included"></small>
+          </div>
+          <div class="metric">
+            <span>当前提醒</span>
+            <strong id="alertCount"></strong>
+            <small id="urgent"></small>
+          </div>
+        </section>
+        <div class="heading shops-heading">
+          <h2>店铺监控</h2>
+          <span class="counter" id="count"></span>
+          <div class="tabs" id="filter">
+            <button aria-pressed="true" id="all">全部店铺</button>
+            <button aria-pressed="false" id="attention">需关注</button>
+          </div>
+        </div>
+        <div id="shops"></div>
+        <section class="empty" id="empty" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#shop"/></svg>
+          <h3>等待店铺首次上报</h3>
+          <p>在 Chrome 扩展中填写 <code>report_token</code>，打开店铺「全店托管」页，<br>点击扩展里的「设为监控页签」并刷新一次。收到数据后，店铺将在这里出现。</p>
+        </section>
+        <p class="empty" id="noAlerts" hidden>当前没有需要关注的店铺。</p>
+        <footer>合计仅含托管已开启、三路均在近 10 分钟内更新且花费与单数齐全的店铺。时间为北京时间，金额单位为元。</footer>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="editor" aria-labelledby="editTitle">
+    <form id="editForm">
+      <div class="heading">
+        <h2 id="editTitle"></h2>
+        <button class="icon-button" type="button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+      </div>
+      <p id="editHint"></p>
+      <fieldset id="editShop">
+        <label>店铺别名<input name="alias" required placeholder="设置便于识别的名称"></label>
+        <label>预算临近提醒（%）<input name="warnPct" type="number" min="1" max="100" required></label>
+        <label>默认成交提醒（单）<input name="defaultOrders" type="number" min="1" required></label>
+        <small>只调整本机看板的提醒规则，店铺实际预算保持不变。</small>
+      </fieldset>
+      <fieldset id="editItem">
+        <label>商品 ID<input name="goodsId" required inputmode="numeric" pattern="[1-9][0-9]*" placeholder="输入本店商品 ID"></label>
+        <label>名单管理
+          <select name="watchMode">
+            <option value="manual">手动监控</option>
+            <option value="auto_stage1">自动监控冷启动商品</option>
+            <option value="ignored">移出名单并忽略</option>
+          </select>
+        </label>
+        <div class="pair">
+          <label>当日成交
+            <select name="operator"><option value=">=">达到或超过</option><option value=">">超过</option></select>
+          </label>
+          <label>提醒阈值（单）<input type="number" name="orders" min="1" required></label>
+        </div>
+        <small>自动监控的商品在退出冷启动后移出名单。手动监控的商品保留至手动移出。</small>
+      </fieldset>
+      <p role="alert" class="error" id="editError"></p>
+      <div class="dialog-actions">
+        <button class="outline" type="button" data-close>取消</button>
+        <button class="primary" id="save" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="eventLog" aria-labelledby="logTitle">
+    <div class="heading">
+      <h2 id="logTitle">最近通知</h2>
+      <button class="icon-button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
+    </div>
+    <ol id="events"></ol>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

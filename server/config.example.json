@@ -1,0 +1,10 @@
+{
+  "port": 18923,
+  "report_token": "",
+  "admin_token": "",
+  "spend_basis": "cash",
+  "business_hours": [0, 24],
+  "notification_max_retries": 3,
+  "notification_ttl_seconds": 600,
+  "webhook_url": ""
+}

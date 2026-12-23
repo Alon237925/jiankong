@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>采集设置 · 全店额度监控</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="options.js" defer></script>
+</head>
+<body class="options">
+  <main>
+    <header>
+      <img src="icon.png" width="38" height="38" alt="">
+      <div><span class="eyebrow">全店额度监控</span><h1>采集设置</h1></div>
+    </header>
+    <form class="card">
+      <label for="port">本机服务端口</label>
+      <div class="address">
+        <span>http://127.0.0.1</span>
+        <input type="number" id="port" min="1" max="65535" required value="18923">
+      </div>
+      <label for="token">上报密钥 <code>report_token</code></label>
+      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴本机服务生成的上报密钥">
+      <p class="hint">仅填写上报密钥。管理密钥 <code>admin_token</code> 在本机看板使用。</p>
+      <label class="check">
+        <input id="debug" type="checkbox">
+        <span>Phase 0 调试日志</span>
+      </label>
+      <p class="hint">在扩展的 Service Worker 控制台查看报表、列表的请求键名和筛选原因。日志不打印字段值。</p>
+      <div class="actions">
+        <span id="feedback" role="status"></span>
+        <button class="primary" type="submit">保存设置</button>
+      </div>
+    </form>
+    <p class="guide">保存后，回到「全店托管」页面，在扩展弹窗中指定监控页签并刷新页面。完全退出浏览器后需重新指定。</p>
+  </main>
+</body>
+</html>

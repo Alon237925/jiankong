@@ -1,0 +1,352 @@
+"""本机 HTTP 集成测试。使用临时数据库、虚构数据、可控时间与内存通知接收器。"""
+
+import json
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from http.client import HTTPConnection
+from pathlib import Path
+
+from server import app, db
+
+
+MALL, PLAN, GOODS = 101, 201, 301
+ADMIN = "test-admin"
+REPORT = "test-report"
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "test.db"
+        self.now = datetime(2026, 2, 1, 14, 0, tzinfo=timezone(timedelta(hours=8)))
+        self.attempts = []
+        self.can_deliver = True
+        config = dict(port=0, report_token=REPORT, admin_token=ADMIN, spend_basis="cash")
+        self.server = app.create_server(config, self.path, clock=self.ms, sender=self.send)
+        self.origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.extension = "chrome-extension://" + app.EXTENSION_ID
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def ms(self):
+        return int(self.now.timestamp() * 1000)
+
+    def advance(self, seconds=60):
+        self.now += timedelta(seconds=seconds)
+
+    def query(self, sql, args=()):
+        with closing(db.connect(self.path)) as connection:
+            return [tuple(row) for row in connection.execute(sql, args)]
+
+    def send(self, event):
+        # 独立连接能读到 pending，才说明发送前事务已经提交。
+        rows = self.query("SELECT status FROM notification_outbox WHERE event_id=?",
+                          (event["event_id"],))
+        self.attempts.append((event["rule_type"], event["severity"], event["event_id"], rows))
+        return self.can_deliver
+
+    def delivered_levels(self, rule):
+        return [level for name, level, _, _ in self.attempts if name == rule]
+
+    def request(self, path, body=None, token=ADMIN, origin=None, host=None, denied=False):
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = "Bearer " + token
+        if origin is not None:
+            headers["Origin"] = origin
+        if host is not None:
+            headers["Host"] = host
+        with closing(HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)) as client:
+            method = "GET" if body is None else "POST"
+            data = None if body is None else json.dumps(body).encode()
+            client.request(method, path, body=data, headers=headers)
+            response = client.getresponse()
+            raw = response.read()
+            if denied:
+                self.assertIn(response.status, (401, 403), (path, response.status, raw))
+                return
+            self.assertEqual(response.status, 200, (path, raw))
+            if body is not None:
+                # 测试按可控时钟驱动同一个后台发送步骤，无需依赖线程调度或延时。
+                self.server.flush_notifications()
+            result = json.loads(raw)
+            self.assertTrue(result["ok"], result)
+            return result
+
+    def report(self, source, **fields):
+        data = dict(source_api=source, mall_id=MALL, captured_at=self.ms())
+        if source != "page_state":
+            data.update(plan_id=PLAN)
+        if source in ("range_report", "item_list"):
+            data.update(stat_date=self.now.date().isoformat(),
+                        platform_updated_at=self.now.strftime("%Y-%m-%d %H:%M:%S"))
+        data.update(fields)
+        return self.request("/api/report", data, REPORT, self.extension)
+
+    def info(self, spend=9000, limit=20000, enabled=True, **fields):
+        payload = dict(enable_status=enabled, plan_cash_spend_cents=spend,
+                       remain_ratio_bp=max(0, 10000 - spend * 10000 // limit) if limit else 0,
+                       is_over_deducted=False, alert_type=0, plan_total_ad_num=1)
+        if limit is not None:
+            payload["budget_limit_cents"] = limit
+        return self.report("info", payload=payload, tab_id=1, page_session_id="mock", **fields)
+
+    def overview(self, orders=17, **fields):
+        payload = dict(report_cash_spend_cents=9000, coupon_spend_cents=1200,
+                       marketing_spend_cents=10200, total_orders=orders, net_orders=orders - 1)
+        return self.report("range_report", payload=payload, **fields)
+
+    def product(self, orders=4, stage=2, **fields):
+        meta = dict(page_no=1, returned_ad_num=1, total_ad_num=1, is_filtered_view=False)
+        item = dict(goods_id=GOODS, ad_id=401, ad_name="虚构商品", ad_status=1,
+                    data_accumulation_status=stage, order_num=orders, net_order_num=orders - 1)
+        return self.report("item_list", list_meta=meta, items=[item], **fields)
+
+    def shop(self):
+        shop, = self.request("/api/summary")["shops"]
+        self.assertEqual(shop["mall_id"], MALL)
+        return shop
+
+    def alerts(self):
+        return {alert["rule_type"]: alert for alert in self.shop()["alerts"]}
+
+    def mute(self, rule):
+        alert = self.alerts()[rule]
+        self.request("/api/mute", dict(mall_id=MALL, goods_id=alert["goods_id"],
+                                       rule_type=rule, severity=alert["severity"]),
+                     origin=self.origin)
+
+    def test_host_origin_and_token_boundaries(self):
+        report = dict(source_api="page_state", mall_id=MALL, captured_at=self.ms(),
+                      tab_id=1, state="skipped_busy", reason="modal_visible")
+        change = dict(mall_id=MALL, shop_alias="虚构店铺")
+        bad = "https://invalid.example"
+        for token in (None, "wrong", ADMIN):
+            with self.subTest(path="report", token=token):
+                self.request("/api/report", report, token, self.extension, denied=True)
+        for token in (None, "wrong", REPORT):
+            with self.subTest(path="admin", token=token):
+                self.request("/api/summary", token=token, denied=True)
+                self.request("/api/shop-alias", change, token, self.origin, denied=True)
+        self.request("/api/report", report, REPORT, bad, denied=True)
+        self.request("/api/report", report, REPORT, self.extension, "invalid.example", denied=True)
+        self.request("/api/shop-alias", change, ADMIN, bad, denied=True)
+        self.request("/api/summary", host="invalid.example", denied=True)
+        self.assertEqual(self.request("/api/summary")["shops"], [])
+        self.info()
+        self.request("/api/shop-alias", change, ADMIN, self.origin)
+        self.assertEqual(self.shop()["shop_alias"], change["shop_alias"])
+
+    def test_source_clocks_and_late_platform_data(self):
+        self.info()
+        first = self.ms()
+        self.advance()
+        newer_info = self.ms()
+        old_platform_time = self.now.strftime("%Y-%m-%d %H:%M:%S")
+        self.advance()
+        self.overview()
+        self.product()
+        # 较新的总览先抵达，不应使稍早采集的独立限额更新失效。
+        self.info(9500, limit=18000, captured_at=newer_info)
+        self.info(7000, captured_at=first)
+        self.advance()
+        self.overview(orders=7, platform_updated_at=old_platform_time)
+        self.product(orders=1, platform_updated_at=old_platform_time)
+        self.report("page_state", tab_id=1, state="skipped_busy", reason="modal_visible")
+        shop = self.shop()
+        self.assertEqual(shop["budget_limit_cents"], 18000)
+        self.assertEqual(shop["plan_cash_spend_cents"], 9500)
+        self.assertEqual(shop["report_cash_spend_cents"], 9000)
+        self.assertEqual(shop["total_orders"], 17)
+        self.assertEqual(shop["items"][0]["order_num"], 4)
+        self.assertEqual(shop["last_info_success_at"], newer_info)
+        self.assertEqual(shop["page_state"], "skipped_busy")
+
+    def test_same_day_plan_switch_rejects_old_info_report_and_list(self):
+        self.info()
+        self.overview()
+        self.product()
+        self.advance()
+        late_old_info = self.ms()
+        self.advance()
+        self.info(spend=1000, plan_id=PLAN + 1)
+        self.advance()
+        self.info(spend=9900, captured_at=late_old_info)
+        self.overview(orders=18)
+        self.product(orders=5)
+        shop = self.shop()
+        self.assertEqual(shop["plan_id"], PLAN + 1)
+        self.assertEqual(shop["plan_cash_spend_cents"], 1000)
+        self.assertIsNone(shop["total_orders"])
+        self.assertFalse(any(row.get("order_num") is not None for row in shop["items"]))
+        self.assertNotIn("cold_start_orders", self.alerts())
+        self.overview(orders=3, plan_id=PLAN + 1)
+        self.assertEqual(self.shop()["total_orders"], 3)
+
+    def test_disabled_zero_and_missing_budget_are_distinct(self):
+        self.info(enabled=False, limit=None)
+        self.assertEqual(self.shop()["budget_state"], "disabled")
+        self.assertNotIn("field_missing", self.alerts())
+        self.advance()
+        self.info(limit=0)
+        self.assertEqual(self.shop()["budget_state"], "unlimited")
+        self.assertNotIn("field_missing", self.alerts())
+        self.assertNotIn("budget", self.alerts())
+        last_success = self.shop()["last_info_success_at"]
+        self.advance()
+        self.info(limit=None)
+        self.assertEqual(self.shop()["budget_state"], "missing")
+        self.assertIn("field_missing", self.alerts())
+        self.assertEqual(self.shop()["last_info_success_at"], last_success)
+
+    def test_budget_escalates_through_same_day_mute(self):
+        self.info(16000)
+        self.assertEqual(self.alerts()["budget"]["severity"], "warn")
+        self.advance()
+        self.info(20000)
+        self.assertEqual(self.alerts()["budget"]["severity"], "critical")
+        self.mute("budget")
+        self.advance()
+        self.info(23999)
+        self.assertTrue(self.alerts()["budget"]["muted"])
+        self.assertEqual(self.delivered_levels("budget"), ["warn", "critical"])
+        self.advance()
+        self.info(24000)
+        emergency = self.alerts()["budget"]
+        self.assertEqual(emergency["severity"], "emergency")
+        self.assertFalse(emergency["muted"])
+        self.advance()
+        self.info(24000)
+        self.assertEqual(self.delivered_levels("budget"), ["warn", "critical", "emergency"])
+
+    def test_fifth_order_while_still_in_cold_start(self):
+        self.info()
+        self.product(4)
+        self.assertEqual(self.delivered_levels("cold_start_orders"), [])
+        self.advance()
+        self.product(5)
+        self.assertEqual(self.alerts()["cold_start_orders"]["goods_id"], GOODS)
+        self.advance()
+        self.product(5)
+        self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
+
+    def test_fifth_order_before_auto_removal(self):
+        self.info()
+        self.product(4)
+        self.assertTrue(self.shop()["items"][0]["watched"])
+        self.assertNotIn("cold_start_orders", self.alerts())
+        self.advance()
+        self.product(5, stage=1)
+        self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+        self.assertFalse(self.shop()["items"][0]["watched"])
+        self.advance()
+        self.product(6, stage=1)
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+
+    def test_cross_day_exit_preserves_stage_but_not_order_count(self):
+        self.now = self.now.replace(hour=23, minute=58)
+        self.info()
+        self.product(4)
+        self.advance(240)
+        self.assertEqual(self.info(spend=20000)["reason"], "awaiting_today")
+        self.assertEqual(self.shop()["budget_state"], "pending")
+        self.overview(orders=1)
+        self.advance()
+        self.info(spend=100)
+        self.assertEqual(self.shop()["plan_cash_spend_cents"], 100)
+        self.product(1, stage=1)
+        self.assertEqual(self.delivered_levels("cold_start_orders"), [])
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+        self.assertFalse(self.shop()["items"][0]["watched"])
+        self.assertEqual(self.query("SELECT goods_id FROM watchlist WHERE watch_mode='auto_stage1'"), [])
+
+    def test_three_offline_sources_mute_and_recover_independently(self):
+        self.info()
+        self.overview()
+        self.product()
+        self.advance(601)
+        self.report("page_state", state="skipped_busy", reason="modal_visible", tab_id=1)
+        self.server.maintenance()
+        self.mute("offline_info")
+        alerts = self.alerts()
+        self.assertTrue(alerts["offline_info"]["muted"])
+        self.assertFalse(alerts["offline_report"]["muted"])
+        self.assertFalse(alerts["offline_list"]["muted"])
+        self.info()
+        self.server.maintenance()
+        alerts = self.alerts()
+        self.assertNotIn("offline_info", alerts)
+        self.assertIn("offline_list", alerts)
+        self.assertIn("offline_report", alerts)
+        self.overview()
+        self.product()
+        self.server.maintenance()
+        self.assertFalse(any(rule.startswith("offline_") for rule in self.alerts()))
+
+    def test_outbox_commit_before_send_and_retry(self):
+        self.can_deliver = False
+        self.info(20000)
+        attempts = [entry for entry in self.attempts if entry[0] == "budget"]
+        self.assertEqual(len(attempts), 1)
+        _, _, event_id, committed = attempts[0]
+        self.assertEqual(committed, [("pending",)])
+        sql = "SELECT status, retry_count, sent_at FROM notification_outbox WHERE event_id=?"
+        self.assertEqual(self.query(sql, (event_id,)), [("pending", 1, None)])
+        notified = "SELECT last_notified_at FROM alert_states WHERE rule_type='budget'"
+        self.assertEqual(self.query(notified), [(None,)])
+        self.advance()
+        self.info(20000)
+        self.assertEqual(self.query("SELECT event_id FROM notification_outbox WHERE rule_type='budget'"),
+                         [(event_id,)])
+        self.can_deliver = True
+        self.server.maintenance()
+        self.assertEqual(self.query(sql, (event_id,))[0][0], "sent")
+        self.assertEqual(self.query(notified), [(self.ms(),)])
+        self.server.maintenance()
+        self.assertEqual([entry[2] for entry in self.attempts if entry[0] == "budget"],
+                         [event_id, event_id])
+
+        # 新提醒在服务停机期间过期，恢复后不再补发。
+        self.server.config["notification_ttl_seconds"] = 120
+        self.can_deliver = False
+        self.advance()
+        self.info(21000)
+        stale_id = self.attempts[-1][2]
+        self.assertEqual(self.query(sql, (stale_id,)), [("pending", 1, None)])
+        self.advance(121)
+        self.can_deliver = True
+        self.server.maintenance()
+        self.assertEqual(self.query(sql, (stale_id,)), [("expired", 1, None)])
+        self.assertEqual(sum(row[2] == stale_id for row in self.attempts), 1)
+
+    def test_outbox_repeat_dedup_and_retry_limit(self):
+        self.server.config["notification_max_retries"] = 2
+        self.info(20000)  # 100% 已送达，105% 是同级再次提醒。
+        self.can_deliver = False
+        self.advance()
+        self.info(21000)
+        repeat_id = self.attempts[-1][2]
+        sql = """SELECT event_id, status FROM notification_outbox
+                 WHERE rule_type='budget' AND metric_value=10500"""
+        self.advance()
+        self.info(21000)
+        self.assertEqual(self.query(sql), [(repeat_id, "pending")])
+        self.assertEqual(self.query("SELECT last_notified_value FROM alert_states WHERE rule_type='budget'"),
+                         [(10000,)])
+        for expected in ("pending", "failed", "failed"):
+            self.server.maintenance()
+            self.assertEqual(self.query(sql), [(repeat_id, expected)])
+            self.advance()
+            self.info(21000)
+        self.assertEqual(self.query(sql), [(repeat_id, "failed")])
+        self.assertEqual(self.query("SELECT retry_count FROM notification_outbox WHERE event_id=?",
+                                    (repeat_id,)), [(2,)])
+        self.assertEqual(sum(row[2] == repeat_id for row in self.attempts), 3)  # 首次 + 2 次重试
