@@ -6,15 +6,25 @@
     ["/mms-gateway/venus/api/goods/promotion/v3/list", "item_list"]
   ]);
   const onList = () => /^\/goods\/promotion\/list\/?$/.test(location.pathname);
-  let pageUrl, pageSessionId, requestSeq = 0;
+  let pageKey, pageSessionId, requestSeq = 0;
+
+  // 筛选、页签等参数变化不影响归属。仅路径或店铺、计划标识变化时重新确认身份。
+  function identityKey() {
+    const ids = [];
+    new URLSearchParams(location.search).forEach((value, key) => {
+      if (/^(mall|shop|plan)_?id$/i.test(key)) ids.push(key + "=" + value);
+    });
+    return location.pathname + "?" + ids.sort().join("&");
+  }
 
   function emit(message) {
     window.postMessage({ channel: "shop-monitor-v1", pageSessionId, ...message }, location.origin);
   }
 
   function updateSession() {
-    if (pageUrl === location.href) return;
-    pageUrl = location.href;
+    const key = identityKey();
+    if (pageKey === key) return;
+    pageKey = key;
     pageSessionId = crypto.randomUUID();
     emit({ type: "session", onList: onList() });
   }

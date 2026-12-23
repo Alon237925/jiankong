@@ -1,5 +1,7 @@
 """本机 HTTP 集成测试。使用临时数据库、虚构数据、可控时间与内存通知接收器。"""
 
+import contextlib
+import io
 import json
 import tempfile
 import threading
@@ -93,7 +95,8 @@ class ServerTests(unittest.TestCase):
     def info(self, spend=9000, limit=20000, enabled=True, **fields):
         payload = dict(enable_status=enabled, plan_cash_spend_cents=spend,
                        remain_ratio_bp=max(0, 10000 - spend * 10000 // limit) if limit else 0,
-                       is_over_deducted=False, alert_type=0, plan_total_ad_num=1)
+                       is_over_deducted=False, alert_type=0)
+        payload["plan_total_ad_num"] = fields.pop("plan_total_ad_num", 1)
         if limit is not None:
             payload["budget_limit_cents"] = limit
         return self.report("info", payload=payload, tab_id=1, page_session_id="mock", **fields)
@@ -350,3 +353,153 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT retry_count FROM notification_outbox WHERE event_id=?",
                                     (repeat_id,)), [(2,)])
         self.assertEqual(sum(row[2] == repeat_id for row in self.attempts), 3)  # 首次 + 2 次重试
+
+    def listing(self, items, hosted=None, **fields):
+        """按 (商品, 单数, 阶段) 上报完整列表。hosted 为预算接口给出的托管总数。"""
+        self.info(plan_total_ad_num=len(items) if hosted is None else hosted)
+        rows = [dict(goods_id=goods, ad_id=goods + 100, ad_name="虚构商品", ad_status=1,
+                     data_accumulation_status=stage, order_num=orders, net_order_num=orders)
+                for goods, orders, stage in items]
+        meta = dict(page_no=1, returned_ad_num=len(rows), total_ad_num=len(rows), is_filtered_view=False)
+        return self.report("item_list", list_meta=meta, items=rows, **fields)
+
+    def settings(self, **fields):
+        self.request("/api/watchlist", dict(mall_id=MALL, **fields), origin=self.origin)
+
+    def test_offline_mute_ends_after_recovery(self):
+        self.info()
+        self.advance(601)
+        self.server.maintenance()
+        self.mute("offline_info")
+        self.server.maintenance()
+        self.assertTrue(self.alerts()["offline_info"]["muted"])
+        self.info()
+        self.advance(601)
+        self.server.maintenance()
+        self.assertFalse(self.alerts()["offline_info"]["muted"])
+        sent = self.query("SELECT count(*) FROM notification_outbox WHERE rule_type='offline_info' AND status='sent'")
+        self.assertEqual(sent, [(2,)])
+
+    def test_limit_change_reopens_budget_alert_but_missing_field_does_not(self):
+        self.info(20000)
+        self.mute("budget")
+        self.advance()
+        self.info(20000, limit=None)
+        self.advance()
+        self.info(20000)
+        self.assertTrue(self.alerts()["budget"]["muted"])
+        self.assertEqual(self.delivered_levels("budget"), ["critical"])
+        # 小幅提高限额后仍在临近区间，不经过「正常」也应重新提醒。
+        self.advance()
+        self.info(20000, limit=22000)
+        self.advance()
+        self.info(22000, limit=22000)
+        self.assertEqual(self.delivered_levels("budget"), ["critical", "critical"])
+
+    def test_unknown_stage_keeps_orders_and_list_online(self):
+        self.listing([(GOODS, 1, 1)])
+        self.settings(goods_id=GOODS, watch_mode="manual", order_threshold=5)
+        self.advance()
+        for stage in (3, None):
+            with self.subTest(stage=stage):
+                self.assertTrue(self.listing([(GOODS, 9, stage)])["accepted"])
+                self.assertEqual(self.shop()["items"][0]["order_num"], 9)
+                self.assertIn("推广阶段未知", self.alerts()["field_missing"]["message"])
+                self.assertEqual(self.shop()["last_list_success_at"], self.ms())
+                self.advance()
+        self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
+        self.listing([(GOODS, 9, 1)])
+        self.assertNotIn("field_missing", self.alerts())
+
+    def test_unknown_stage_does_not_hide_later_exit(self):
+        self.listing([(GOODS, 1, 2)])
+        for stage in (3, 1):
+            self.advance()
+            self.listing([(GOODS, 1, stage)])
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+
+    def test_removed_product_stops_coverage_alert_and_can_return(self):
+        self.listing([(GOODS, 2, 2)])
+        self.advance()
+        self.listing([])
+        self.server.maintenance()
+        self.assertNotIn("coverage_incomplete", self.alerts())
+        self.assertTrue(self.shop()["items"][0]["removed"])
+        self.assertEqual(self.shop()["coverage"]["watched"], 0)
+        self.advance()
+        self.listing([(GOODS, 3, 1)])
+        self.assertFalse(self.shop()["items"][0]["removed"])
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+
+    def test_absence_from_partial_or_filtered_list_is_not_removal(self):
+        self.listing([(GOODS, 2, 2)])
+        self.advance()
+        # 列表自身看似完整，但少于预算接口的托管总数，可能是未识别的阶段筛选。
+        self.listing([(GOODS + 1, 1, 2)], hosted=2)
+        item = next(i for i in self.shop()["items"] if i["goods_id"] == GOODS)
+        self.assertFalse(item["removed"])
+        self.assertIn("coverage_incomplete", self.alerts())
+
+    def test_offline_sources_share_one_notification_after_grace(self):
+        self.listing([(GOODS, 2, 2)])
+        self.overview()
+        self.attempts.clear()
+        self.server.tick()
+        self.advance(18 * 3600)
+        self.server.tick()  # 休眠唤醒，先等一轮采集
+        self.assertEqual(self.attempts, [])
+        for _ in range(11):
+            self.advance()
+            self.server.tick()
+        self.assertEqual(len(self.attempts), 1)
+        self.assertEqual({r for r in self.alerts()}, {"offline_info", "offline_report", "offline_list"})
+        sent = self.query("SELECT count(*) FROM notification_outbox WHERE rule_type LIKE 'offline%' AND status='sent'")
+        self.assertEqual(sent, [(3,)])
+
+    def test_pause_and_resume_shop(self):
+        self.info(20000)
+        self.settings(is_monitored=False)
+        summary = self.request("/api/summary")
+        self.assertEqual(summary["shops"], [])
+        self.assertEqual([s["mall_id"] for s in summary["paused_shops"]], [MALL])
+        self.attempts.clear()
+        self.advance(3600)
+        self.assertEqual(self.info(24000)["reason"], "paused")
+        self.server.maintenance()
+        self.assertEqual(self.attempts, [])
+        self.settings(is_monitored=True)
+        self.server.maintenance()
+        self.assertEqual(self.attempts, [])
+        self.info(24000)
+        self.assertEqual(self.delivered_levels("budget"), ["emergency"])
+
+    def test_workers_survive_unexpected_errors(self):
+        def broken(event):
+            raise ValueError("虚构的发送异常")
+        self.server.sender = broken
+        self.info(20000)
+        self.assertEqual(self.query("SELECT status,retry_count FROM notification_outbox WHERE rule_type='budget'"),
+                         [("pending", 1)])
+
+        class Stop:
+            """循环执行两轮后退出，不等待真实的 60 秒。"""
+            def __init__(self, ready):
+                self.rounds, self.ready = 0, ready
+            def is_set(self):
+                self.rounds += 1
+                self.ready.set()
+                return self.rounds > 2
+            def wait(self, seconds):
+                pass
+
+        calls = []
+        def fail(*args):
+            calls.append(1)
+            raise RuntimeError("虚构的数据库异常")
+        with contextlib.redirect_stderr(io.StringIO()) as log:
+            self.server.maintenance = self.server.flush_notifications = fail
+            self.server.run_maintenance(Stop(self.server.delivery_ready))
+            self.server.run_notifications(Stop(self.server.delivery_ready))
+        self.assertEqual(len(calls), 4)
+        self.assertNotIn("虚构", log.getvalue())
+        del self.server.maintenance, self.server.flush_notifications

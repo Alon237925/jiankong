@@ -133,6 +133,7 @@
           <h3>等待店铺首次上报</h3>
           <p>在 Chrome 扩展中填写 <code>report_token</code>，打开店铺「全店托管」页，<br>点击扩展里的「设为监控页签」并刷新一次。收到数据后，店铺将在这里出现。</p>
         </section>
+        <section id="paused" class="paused" aria-label="已停用监控的店铺" hidden></section>
         <p class="empty" id="noAlerts" hidden>当前没有需要关注的店铺。</p>
         <footer>合计仅含托管已开启、三路均在近 10 分钟内更新且花费与单数齐全的店铺。时间为北京时间，金额单位为元。</footer>
       </div>
@@ -150,7 +151,10 @@
         <label>店铺别名<input name="alias" required placeholder="设置便于识别的名称"></label>
         <label>预算临近提醒（%）<input name="warnPct" type="number" min="1" max="100" required></label>
         <label>默认成交提醒（单）<input name="defaultOrders" type="number" min="1" required></label>
-        <small>只调整本机看板的提醒规则，店铺实际预算保持不变。</small>
+        <label>监控状态
+          <select name="monitored"><option value="1">监控中</option><option value="0">停用监控</option></select>
+        </label>
+        <small>停用后不再提醒，也不计入合计，可在看板底部恢复。只调整本机看板的提醒规则，店铺实际预算保持不变。</small>
       </fieldset>
       <fieldset id="editItem">
         <label>商品 ID<input name="goodsId" required inputmode="numeric" pattern="[1-9][0-9]*" placeholder="输入本店商品 ID"></label>

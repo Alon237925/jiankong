@@ -1,4 +1,5 @@
 """全店额度监控本机服务。启动方式见 README。"""
+import contextlib
 import http.server
 import json
 import os
@@ -50,7 +51,17 @@ def load_config():
     return config
 
 
+def log_failure(task, error):
+    # 只记录异常类型，避免把店铺数据或 Webhook 地址写入终端。
+    print(f"{task}出错，将自动继续：{type(error).__name__}", file=sys.stderr, flush=True)
+
+
 class Monitor(http.server.ThreadingHTTPServer):
+    last_tick = None
+
+    def engine(self, conn):
+        return rules.Engine(conn, self.now(conn), self.config, self.active_since)
+
     def now(self, conn):
         return self.clock() if self.clock else db.now_ms(conn)
 
@@ -71,21 +82,40 @@ class Monitor(http.server.ThreadingHTTPServer):
     def run_notifications(self, stop):
         while not stop.is_set():
             self.delivery_ready.wait()
-            self.flush_notifications()
+            try:
+                self.flush_notifications()
+            except Exception as error:
+                # 未送达的提醒仍为待发送，由每分钟维护任务重试。
+                log_failure("通知发送", error)
 
     def maintenance(self):
         conn = db.connect(self.db_path)
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                rules.Engine(conn, self.now(conn), self.config).scan()
+                self.engine(conn).scan()
             self.dispatch(conn, retry=True)
         finally:
             conn.close()
 
+    def tick(self):
+        conn = db.connect(self.db_path)
+        try:
+            now = self.now(conn)
+        finally:
+            conn.close()
+        # 每分钟一次的任务中断过久，说明电脑刚从休眠恢复，先等一轮采集再判断掉线。
+        if self.last_tick is not None and now - self.last_tick > 3 * rules.MINUTE:
+            self.active_since[None] = now
+        self.last_tick = now
+        self.maintenance()
+
     def run_maintenance(self, stop):
         while not stop.is_set():
-            self.maintenance()
+            try:
+                self.tick()
+            except Exception as error:
+                log_failure("掉线扫描", error)
             stop.wait(60)
 
 
@@ -164,14 +194,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command == "GET":
                 with conn:
                     conn.execute("BEGIN")
-                    result = rules.Engine(conn, self.server.now(conn), self.server.config).summary()
+                    result = self.server.engine(conn).summary()
             else:
                 data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 if not isinstance(data, dict):
                     raise ValueError("请求体应为对象")
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    engine = rules.Engine(conn, self.server.now(conn), self.server.config)
+                    engine = self.server.engine(conn)
                     if self.path == "/api/report":
                         result["accepted"], result["reason"] = engine.report(data)
                     else:
@@ -194,6 +224,8 @@ def create_server(config, db_path, clock=None, sender=None):
     server.config = config
     server.db_path = db_path
     server.clock = clock
+    with contextlib.closing(db.connect(db_path)) as conn:
+        server.active_since = {None: server.now(conn)}
     server.send_lock = threading.Lock()
     server.delivery_ready = threading.Event()
     server.sender = sender or (lambda event: notifier.deliver(event, config))

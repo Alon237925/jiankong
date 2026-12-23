@@ -207,7 +207,8 @@ function render() {
   renderOverview(shops);
   renderStatus();
   const visible = shops.filter(s => !onlyAttention || level(s) !== 'none');
-  $('empty').hidden = !!shops.length;
+  $('empty').hidden = !!(shops.length || summary.paused_shops.length);
+  renderPaused();
   $('noAlerts').hidden = !shops.length || !!visible.length;
   $('filter').hidden = !shops.length;
   $('all').setAttribute('aria-pressed', !onlyAttention);
@@ -231,6 +232,23 @@ function render() {
   });
   previous.forEach(el => el.remove());
   if ($('eventLog').open) renderEvents();
+}
+
+function renderPaused() {
+  const paused = summary.paused_shops;
+  $('paused').hidden = !paused.length;
+  $('paused').replaceChildren(element('span', '', '已停用监控'), ...paused.map(shop =>
+    button('恢复 ' + shopTitle(shop), 'small-button', async event => {
+      event.currentTarget.disabled = true;
+      try {
+        await request('watchlist', { mall_id: shop.mall_id, is_monitored: true });
+        await refresh();
+        notice('已恢复监控');
+      } catch (error) {
+        notice(error.message);
+        renderPaused();
+      }
+    })));
 }
 
 function stat(label, value, detail) {
@@ -288,7 +306,7 @@ function alertRow(shop, alert) {
           goods_id: alert.goods_id, severity: alert.severity
         });
         await refresh();
-        notice('今日不再提醒此项同级告警，升级时仍会提醒。');
+        notice('已静音此项同级告警。升级、恢复后再次出现或限额变化时仍会提醒。');
       } catch (error) {
         notice(error.message);
         control.disabled = false;
@@ -397,7 +415,7 @@ function renderDetails(shop, details) {
     const captured = row.insertCell();
     captured.textContent = clock(item.captured_at || item.last_seen_at);
     captured.append(element('small', item.recent && item.in_round ? '' : 'attention',
-      !item.recent ? '近 10 分钟未取到' : item.in_round ? '本轮已更新' : '本轮未更新'));
+      item.removed ? '已移出托管' : !item.recent ? '近 10 分钟未取到' : item.in_round ? '本轮已更新' : '本轮未更新'));
     row.insertCell().append(button(item.watched ? '管理' : '加入名单', 'text-button', () => editItem(shop, item)));
   }
   scroller.append(table);
@@ -433,6 +451,7 @@ function editShop(shop) {
   fields.alias.value = shop.shop_alias;
   fields.warnPct.value = shop.budget_warn_pct;
   fields.defaultOrders.value = shop.default_order_threshold;
+  fields.monitored.value = '1';
   openEditor('店铺设置', '店铺 ID ' + shop.mall_id, shop, 'shop');
 }
 
@@ -466,6 +485,7 @@ $('editForm').addEventListener('submit', async event => {
       if (budget_warn_pct !== shop.budget_warn_pct || default_order_threshold !== shop.default_order_threshold) {
         await request('watchlist', { mall_id, budget_warn_pct, default_order_threshold });
       }
+      if (fields.monitored.value === '0') await request('watchlist', { mall_id, is_monitored: false });
     }
     $('editor').close();
     await refresh();
