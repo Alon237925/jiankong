@@ -9,11 +9,11 @@
 1. **启动服务**。Windows 双击 [start_win.bat](start_win.bat)，脚本会依次查找 `py -3` 和 `python`。macOS 在项目目录运行 [start_mac.sh](start_mac.sh)。两种脚本都会打开本机看板。
 
    ```sh
-   cd '/Users/o/Desktop/全店额度监控'
+   cd <项目目录>
    ./start_mac.sh
    ```
 
-   只启动服务时可用 `/opt/miniconda3/bin/python3 server/app.py`（本机 macOS）或 `py -3 server/app.py`（Windows）。首次运行会打印两把不同的密钥，后续可在 `server/config.json` 查看。保留终端，按 Ctrl+C 停止。
+   只启动服务时可用 `python3 server/app.py`（macOS）或 `py -3 server/app.py`（Windows）。首次运行会打印两把不同的密钥，后续可在 `server/config.json` 查看。保留终端，按 Ctrl+C 停止。
 
 2. 在每个 Chrome 个人资料打开 `chrome://extensions`，开启「开发者模式」，点「加载已解压的扩展程序」，选择本项目的 `extension/` 文件夹。点击扩展图标 →「设置」，端口保留 `18923`，粘贴 **`report_token`**，点「保存设置」。
 3. 登录拼多多营销后台，打开「商品推广 → 全店托管」，选今天，清空搜索条件。每店留一个专用页签，点击扩展 →「设为监控页签」，手动刷新一次，确认还在「全店托管」。重新打开扩展，查看预算、成交总览、商品列表的上报时间。
@@ -39,7 +39,7 @@
 在项目根目录执行。测试使用临时数据库、虚构店铺和模拟通知接收器，无需登录浏览器。
 
 ```sh
-/opt/miniconda3/bin/python3 -m unittest discover -s tests -v
+python3 -m unittest discover -s tests -v
 ```
 
 Windows 运行 `py -3 -m unittest discover -s tests -v`。

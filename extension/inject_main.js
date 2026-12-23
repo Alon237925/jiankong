@@ -43,7 +43,18 @@
     return "";
   }
 
-  // 请求体键名在 Phase 0 核验。调试只发送键名，不保留搜索内容或原始请求体。
+  function extractDates(value) {
+    const s = String(value ?? "").trim();
+    if (!s) return [];
+    const single = dateOnly(s);
+    if (single) return [single];
+    const parts = s.split(/\s*(?:~|,|至|到|\s-\s)\s*/).filter(Boolean);
+    if (parts.length >= 2) {
+      const parsed = parts.map(dateOnly);
+      if (parsed.every(Boolean)) return parsed;
+    }
+    return [""];
+  }
   function summarize(params, rawBody) {
     const keys = new Set();
     const summary = { plans: [], scenes: [], dates: [], filtered: false, page: 1 };
@@ -62,7 +73,7 @@
             summary.scenes.push(Number(value)); break;
           case "startdate": case "enddate": case "begindate": case "statdate":
           case "starttime": case "endtime": case "begintime": case "date": case "daterange":
-            summary.dates.push(dateOnly(value)); break;
+            summary.dates.push(...extractDates(value)); break;
           case "keyword": case "keywords": case "searchkeyword": case "goodskeyword":
           case "goodsid": case "goodsids": case "goodsidlist": case "goodsname":
           case "searchtext": case "searchvalue": case "adname":

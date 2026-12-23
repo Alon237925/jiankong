@@ -18,7 +18,7 @@ APPLESCRIPT = """on run argv
     display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"
 end run"""
 
-WINDOWS_NOTIFICATION = """
+WINDOWS_NOTIFICATION = r"""
 $ErrorActionPreference = 'Stop'
 $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $xml = $manager::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
@@ -29,8 +29,9 @@ $audio = $xml.CreateElement('audio')
 $audio.SetAttribute('silent', 'true')
 $null = $xml.DocumentElement.AppendChild($audio)
 $app = Get-StartApps -Name 'Windows PowerShell' | Select-Object -First 1
+$appId = if ($app -and $app.AppID) { $app.AppID } else { '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe' }
 $toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($xml)
-$manager::CreateToastNotifier($app.AppID).Show($toast)
+$manager::CreateToastNotifier($appId).Show($toast)
 """
 
 

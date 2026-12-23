@@ -350,3 +350,20 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT retry_count FROM notification_outbox WHERE event_id=?",
                                     (repeat_id,)), [(2,)])
         self.assertEqual(sum(row[2] == repeat_id for row in self.attempts), 3)  # 首次 + 2 次重试
+
+    def test_oversized_body_rejected_with_413(self):
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + REPORT,
+            "Origin": self.extension,
+            "Content-Length": str(app.MAX_BODY_BYTES + 1),
+        }
+        with closing(HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)) as client:
+            client.putrequest("POST", "/api/report")
+            for k, v in headers.items():
+                client.putheader(k, v)
+            client.endheaders()
+            response = client.getresponse()
+            raw = response.read()
+            self.assertEqual(response.status, 413, raw)
+            self.assertFalse(json.loads(raw)["ok"])

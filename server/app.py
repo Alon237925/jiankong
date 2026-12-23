@@ -4,9 +4,9 @@ import json
 import os
 from pathlib import Path
 import secrets
-import subprocess
 import sys
 import threading
+import webbrowser
 
 if __package__:
     from . import db, notifier, rules
@@ -22,6 +22,7 @@ EXTENSION_ORIGIN = "chrome-extension://" + EXTENSION_ID
 ASSETS = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias")
+MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 def load_config():
@@ -166,7 +167,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     conn.execute("BEGIN")
                     result = rules.Engine(conn, self.server.now(conn), self.server.config).summary()
             else:
-                data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+                length = int(self.headers.get("Content-Length", 0))
+                if length < 0:
+                    raise ValueError("无效的请求长度")
+                if length > MAX_BODY_BYTES:
+                    self.respond(413, {"ok": False, "error": "请求体过大"})
+                    return
+                data = json.loads(self.rfile.read(length))
                 if not isinstance(data, dict):
                     raise ValueError("请求体应为对象")
                 with conn:
@@ -214,10 +221,7 @@ def main(open_dashboard=False):
         print(f"本机看板 {url}  按 Ctrl+C 停止", flush=True)
         try:
             if open_dashboard:
-                if sys.platform == "win32":
-                    os.startfile(url)
-                else:
-                    subprocess.Popen(["open", url])
+                webbrowser.open(url)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
