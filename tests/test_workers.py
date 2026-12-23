@@ -68,7 +68,9 @@ class WorkerTests(unittest.TestCase):
     def test_maintenance_loop_resumes_scanning_after_exception(self):
         self.enqueue(101)
         self.server.flush_notifications()
-        self.now += 601_000
+        for _ in range(11):  # 服务持续运行 11 分钟，不应视为休眠
+            self.now += 60_000
+            self.server.heartbeat(self.now)
         self.run_two_rounds(self.server.run_maintenance, "maintenance")
         row = self.conn.execute("SELECT status FROM notification_outbox WHERE rule_type='offline_info'")
         self.assertEqual([r[0] for r in row], ["sent"])

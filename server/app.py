@@ -1,4 +1,5 @@
 """全店额度监控本机服务。启动方式见 README。"""
+import contextlib
 import http.server
 import json
 import os
@@ -59,6 +60,18 @@ class Monitor(http.server.ThreadingHTTPServer):
     def now(self, conn):
         return self.clock() if self.clock else db.now_ms(conn)
 
+    def heartbeat(self, now):
+        # 正常运行时每分钟至少扫描一次。中断过久说明电脑刚从休眠恢复，掉线从此刻重新计时。
+        if now - self.last_beat > 3 * rules.MINUTE:
+            self.active_since[None] = now
+        self.last_beat = now
+
+    def engine(self, conn):
+        # 上报、看板和定时扫描都经过这里，唤醒后无论谁先到都会重新计时。
+        now = self.now(conn)
+        self.heartbeat(now)
+        return rules.Engine(conn, now, self.config, self.active_since)
+
     def dispatch(self, conn, retry=False):
         with self.send_lock:
             notifier.dispatch(conn, self.now(conn), self.config, self.sender, retry)
@@ -88,7 +101,7 @@ class Monitor(http.server.ThreadingHTTPServer):
             try:
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    rules.Engine(conn, self.now(conn), self.config).scan()
+                    self.engine(conn).scan()
             except Exception as error:
                 # 扫描事务已经回滚，本轮仍可重试此前提交的通知。
                 log_worker_error("掉线扫描", error)
@@ -180,14 +193,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self.command == "GET":
                 with conn:
                     conn.execute("BEGIN")
-                    result = rules.Engine(conn, self.server.now(conn), self.server.config).summary()
+                    result = self.server.engine(conn).summary()
             else:
                 data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
                 if not isinstance(data, dict):
                     raise ValueError("请求体应为对象")
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    engine = rules.Engine(conn, self.server.now(conn), self.server.config)
+                    engine = self.server.engine(conn)
                     if self.path == "/api/report":
                         result["accepted"], result["reason"] = engine.report(data)
                     else:
@@ -210,6 +223,9 @@ def create_server(config, db_path, clock=None, sender=None):
     server.config = config
     server.db_path = db_path
     server.clock = clock
+    with contextlib.closing(db.connect(db_path)) as conn:
+        server.last_beat = server.now(conn)
+    server.active_since = {None: server.last_beat}
     server.send_lock = threading.Lock()
     server.delivery_ready = threading.Event()
     server.sender = sender or (lambda event: notifier.deliver(event, config))

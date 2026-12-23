@@ -57,11 +57,13 @@ def newer(conn, platform, captured, old_platform, old_captured):
 
 
 class Engine:
-    def __init__(self, conn, now, config):
+    def __init__(self, conn, now, config, active_since=None):
         self.conn = conn
         self.now = now
         self.date = db.day(conn, now)
         self.config = config
+        # 掉线计时起点。None 键为服务启动或唤醒时刻，店铺键为恢复监控时刻。
+        self.active_since = {} if active_since is None else active_since
         self.basis = config.get("spend_basis", "cash")
         self.cost_key = "marketing_spend_cents" if self.basis == "marketing" else "plan_cash_spend_cents"
 
@@ -251,6 +253,17 @@ class Engine:
                         list_returned_ad_num=len(items), list_returned_goods_num=len(seen))
         return "、".join(sorted(fields))
 
+    def list_complete(self, shop):
+        """最近一次成功列表已含全部托管商品，此时才能把缺席视为移出托管。"""
+        total, hosted = shop["list_total_ad_num"], shop["plan_total_ad_num"]
+        if hosted is None and shop["pending_info"]:
+            # 跨日首轮的预算尚待确认统计日，其中的托管总数与统计日无关，可直接核对。
+            hosted = json.loads(shop["pending_info"])["plan_total_ad_num"]
+        # 与预算接口的托管总数核对，避免把未识别的阶段筛选结果当成完整列表。
+        return (shop["list_captured_at"] is not None and not shop["list_error"]
+                and total is not None and number(hosted)
+                and shop["list_returned_ad_num"] >= total >= hosted)
+
     def items_and_coverage(self, shop):
         mall = shop["mall_id"]
         rows = self.conn.execute("""
@@ -267,6 +280,7 @@ class Engine:
             ORDER BY w.watch_mode IN ('manual','auto_stage1') DESC, i.order_num DESC, ids.goods_id
         """, (mall, self.date, mall, shop["default_order_threshold"], mall, self.date, mall))
         items = []
+        complete = self.list_complete(shop)
         coverage = dict(watched=0, round=0, recent=0, partial=False, unknown=False)
         for row in rows:
             item = dict(row)
@@ -277,7 +291,9 @@ class Engine:
             item.update(watched=watched, in_round=known and ts == shop["list_captured_at"],
                         recent=last_valid is not None and last_valid >= self.now - 10*MINUTE
                         and (known or db.day(self.conn, last_valid) == self.date))
-            if watched:
+            # 名单仍保留，商品重新托管后自动恢复监控，并能判断期间是否退出冷启动。
+            item["removed"] = complete and not item["in_round"]
+            if watched and not item["removed"]:
                 coverage["watched"] += 1
                 coverage["round"] += int(item["in_round"])
                 coverage["recent"] += int(item["recent"])
@@ -294,7 +310,7 @@ class Engine:
         errors = [LABELS[k] + "缺少有效字段：" + shop[k + "_error"]
                   for k in LABELS if shop[k + "_error"]]
         # 翻到其他页，也不能替上一页尚未重新确认的名单商品解除阶段异常。
-        if not shop["list_error"] and self.one("""
+        if not shop["list_error"] and not self.list_complete(shop) and self.one("""
             SELECT 1 FROM shop_items i JOIN watchlist w USING(mall_id, goods_id)
             WHERE i.mall_id=? AND i.stat_date=? AND i.data_accumulation_status IS NULL
             AND w.watch_mode!='ignored' LIMIT 1""", (shop["mall_id"], self.date)):
@@ -304,9 +320,10 @@ class Engine:
         messages = {"captcha": "出现安全验证，请人工处理", "login_expired": "登录失效，请重新登录",
                     "identity_error": "本次采集无法确认店铺或计划归属", "dom_mismatch": "页面与接口数据不一致"}
         self.alert(shop, "page_state", "info" if state in messages else "none", messages.get(state, ""))
+        since = max(self.active_since.get(None, 0), self.active_since.get(shop["mall_id"], 0))
         for name, label in LABELS.items():
             last = shop[f"last_{name}_success_at"] or shop["registered_at"]
-            offline = self.now - last > 10*MINUTE
+            offline = self.now - max(last, since) > 10*MINUTE
             self.alert(shop, "offline_" + name, "info" if offline else "none",
                        label + "超过 10 分钟未成功更新")
         delayed = []
@@ -315,12 +332,19 @@ class Engine:
         if (start <= hour < end if start < end else hour >= start or hour < end):
             for name in ("report", "list"):
                 at = db.platform_ms(self.conn, shop[name + "_platform_updated_at"])
+                # 启动、唤醒或恢复监控后尚未重新取数，旧的平台时间不能说明平台延迟。
+                if (shop[f"last_{name}_success_at"] or 0) < since:
+                    continue
                 if at is not None and self.now - at > 30*MINUTE:
                     delayed.append(LABELS[name])
         self.alert(shop, "platform_delay", "info" if delayed else "none",
                    "、".join(delayed) + "平台数据延迟超过 30 分钟")
 
     def coverage_alert(self, shop):
+        # 当日尚无列表或列表已超时，交由列表掉线提醒，不重复报覆盖不全。
+        last = shop["last_list_success_at"]
+        if shop["list_captured_at"] is None or last is None or self.now - last > 10*MINUTE:
+            return
         _, coverage = self.items_and_coverage(shop)
         text = f"名单本轮 {coverage['round']}/{coverage['watched']}，近 10 分钟 {coverage['recent']} 件"
         if coverage["unknown"]:
@@ -365,6 +389,8 @@ class Engine:
         key = (mall, self.date)
         self.conn.execute("INSERT OR IGNORE INTO shop_daily_state(mall_id,stat_date) VALUES (?,?)", key)
         shop = self.shop(mall)
+        if not shop["is_monitored"]:
+            return False, "paused"
         if source == "page_state":
             if captured <= (shop["page_state_at"] or 0):
                 return False, "older"
@@ -460,6 +486,21 @@ class Engine:
             WHERE mall_id=? AND rule_type=? AND goods_id=? AND stat_date=? AND severity=?
             AND status='pending'""", key)
 
+    def set_monitored(self, mall, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("监控状态应为布尔值")
+        changed = self.conn.execute("UPDATE shop_registry SET is_monitored=? WHERE mall_id=? AND is_monitored<>?",
+                                    (enabled, mall, enabled)).rowcount
+        if not changed:
+            return
+        if enabled:
+            self.active_since[mall] = self.now
+            return
+        # 当日静音独立保存在 alert_mutes，恢复监控后仍有效。
+        self.conn.execute("DELETE FROM alert_states WHERE mall_id=? AND stat_date=?", (mall, self.date))
+        self.conn.execute("""UPDATE notification_outbox SET status='expired'
+            WHERE mall_id=? AND status='pending'""", (mall,))
+
     def manage(self, path, data):
         mall = identity(data["mall_id"])
         shop = self.shop(mall)
@@ -475,6 +516,11 @@ class Engine:
             self.conn.execute("UPDATE shop_registry SET shop_alias=? WHERE mall_id=?", (alias, mall))
             return
 
+        if "is_monitored" in data:
+            self.set_monitored(mall, data["is_monitored"])
+            return
+        if not shop["is_monitored"]:
+            raise ValueError("店铺已停用监控，请先恢复")
         if not data.get("goods_id"):
             warn = int(data.get("budget_warn_pct", shop["budget_warn_pct"]))
             threshold = int(data.get("default_order_threshold", shop["default_order_threshold"]))
@@ -515,8 +561,8 @@ class Engine:
         shops = []
         for row in self.conn.execute("SELECT mall_id FROM shop_registry WHERE is_monitored=1 ORDER BY mall_id"):
             shop = dict(self.shop(row["mall_id"]))
-            shop.pop("pending_info", None)
             shop["items"], shop["coverage"] = self.items_and_coverage(shop)
+            shop.pop("pending_info", None)
             shop["budget_state"] = budget_state(shop)
             shop["spend_cents"] = shop[self.cost_key]
             alerts = self.conn.execute("""SELECT rule_type,goods_id,current_severity AS severity,
@@ -530,5 +576,7 @@ class Engine:
         events = self.conn.execute("""SELECT o.*, r.shop_alias FROM notification_outbox o
             JOIN shop_registry r USING(mall_id) WHERE o.stat_date=?
             ORDER BY o.created_at DESC, o.rowid DESC LIMIT 100""", (self.date,))
+        paused = self.conn.execute("""SELECT mall_id,shop_alias FROM shop_registry
+            WHERE is_monitored=0 ORDER BY mall_id""")
         return dict(ok=True, now=self.now, stat_date=self.date, spend_basis=self.basis,
-                    shops=shops, events=[dict(row) for row in events])
+                    shops=shops, paused_shops=[dict(row) for row in paused], events=[dict(row) for row in events])

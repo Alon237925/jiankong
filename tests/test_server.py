@@ -39,7 +39,15 @@ class ServerTests(unittest.TestCase):
         return int(self.now.timestamp() * 1000)
 
     def advance(self, seconds=60):
-        self.now += timedelta(seconds=seconds)
+        """服务持续运行时的时间流逝。休眠用 sleep 模拟。"""
+        while seconds > 0:
+            step = min(seconds, 60)
+            self.now += timedelta(seconds=step)
+            self.server.heartbeat(self.ms())
+            seconds -= step
+
+    def sleep(self, hours):
+        self.now += timedelta(hours=hours)
 
     def query(self, sql, args=()):
         with closing(db.connect(self.path)) as connection:
@@ -93,7 +101,7 @@ class ServerTests(unittest.TestCase):
     def info(self, spend=9000, limit=20000, enabled=True, **fields):
         payload = dict(enable_status=enabled, plan_cash_spend_cents=spend,
                        remain_ratio_bp=max(0, 10000 - spend * 10000 // limit) if limit else 0,
-                       is_over_deducted=False, alert_type=0, plan_total_ad_num=1)
+                       is_over_deducted=False, alert_type=0, plan_total_ad_num=fields.pop("hosted", 1))
         if limit is not None:
             payload["budget_limit_cents"] = limit
         return self.report("info", payload=payload, tab_id=1, page_session_id="mock", **fields)
@@ -436,3 +444,94 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.query("SELECT retry_count FROM notification_outbox WHERE event_id=?",
                                     (repeat_id,)), [(2,)])
         self.assertEqual(sum(row[2] == repeat_id for row in self.attempts), 3)  # 首次 + 2 次重试
+
+    def listing(self, *items, hosted=None):
+        """按 (商品, 单数, 阶段) 上报预算和完整列表。hosted 为预算接口给出的托管总数。"""
+        self.info(hosted=len(items) if hosted is None else hosted)
+        rows = [dict(goods_id=goods, ad_id=goods + 100, ad_name="虚构商品", ad_status=1,
+                     data_accumulation_status=stage, order_num=orders, net_order_num=orders)
+                for goods, orders, stage in items]
+        meta = dict(page_no=1, returned_ad_num=len(rows), total_ad_num=len(rows), is_filtered_view=False)
+        return self.report("item_list", list_meta=meta, items=rows)
+
+    def set_monitored(self, enabled):
+        self.request("/api/watchlist", dict(mall_id=MALL, is_monitored=enabled), origin=self.origin)
+
+    def test_removed_product_stops_coverage_alert_across_days_and_can_return(self):
+        self.listing((GOODS, 2, 2))
+        self.advance()
+        self.listing()
+        self.overview()
+        self.server.maintenance()
+        self.assertNotIn("coverage_incomplete", self.alerts())
+        self.assertTrue(self.shop()["items"][0]["removed"])
+        self.assertEqual(self.shop()["coverage"]["watched"], 0)
+        # 次日首轮预算仍待确认统计日，也不应误报。
+        self.advance(86400)
+        self.listing()
+        self.server.maintenance()
+        self.assertNotIn("coverage_incomplete", self.alerts())
+        self.assertTrue(self.shop()["items"][0]["removed"])
+        self.assertEqual(self.delivered_levels("coverage_incomplete"), [])
+        self.overview()
+        self.advance()
+        self.listing((GOODS, 3, 1))
+        self.assertFalse(self.shop()["items"][0]["removed"])
+        self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
+
+    def test_absence_from_short_list_is_not_removal(self):
+        self.listing((GOODS, 2, 2))
+        self.advance()
+        # 列表自身看似完整，但少于预算接口的托管总数，可能是未识别的阶段筛选。
+        self.listing((GOODS + 1, 1, 2), hosted=2)
+        item = next(i for i in self.shop()["items"] if i["goods_id"] == GOODS)
+        self.assertFalse(item["removed"])
+        self.assertIn("coverage_incomplete", self.alerts())
+
+    def test_removed_product_clears_unknown_stage(self):
+        self.listing((GOODS, 2, 2))
+        self.advance()
+        self.listing((GOODS, 2, 3))
+        self.assertIn("field_missing", self.alerts())
+        self.advance()
+        self.listing()
+        self.assertNotIn("field_missing", self.alerts())
+
+    def test_wake_waits_before_offline_even_if_a_report_arrives_first(self):
+        for hours in (3, 18):
+            with self.subTest(hours=hours):
+                self.listing((GOODS, 2, 2))
+                self.overview()
+                self.server.maintenance()
+                self.attempts.clear()
+                self.sleep(hours)
+                self.info()  # 唤醒后扩展先于定时扫描上报
+                self.server.maintenance()
+                self.assertEqual(self.attempts, [])
+        self.advance(601)
+        self.server.maintenance()
+        self.assertEqual(len(self.attempts), 1)
+        self.assertEqual(set(self.alerts()), {"offline_info", "offline_report", "offline_list"})
+
+    def test_pause_and_resume_shop(self):
+        self.info(20000)
+        self.mute("budget")
+        self.set_monitored(False)
+        summary = self.request("/api/summary")
+        self.assertEqual(summary["shops"], [])
+        self.assertEqual([s["mall_id"] for s in summary["paused_shops"]], [MALL])
+        self.attempts.clear()
+        self.advance(3600)
+        self.assertEqual(self.info(24000)["reason"], "paused")
+        self.server.maintenance()
+        self.set_monitored(True)
+        self.server.maintenance()
+        self.assertEqual(self.attempts, [])
+        self.info(20000)
+        self.assertTrue(self.alerts()["budget"]["muted"])  # 当日静音不因停用再恢复而解除
+        self.advance()
+        self.info(24000)
+        self.assertEqual(self.delivered_levels("budget"), ["emergency"])
+        self.advance(601)
+        self.server.maintenance()
+        self.assertIn("offline_list", self.alerts())

@@ -12,7 +12,8 @@ const reasons = {
   filtered: "筛选结果已跳过",
   field_missing: "缺少有效字段",
   older: "已忽略旧数据",
-  other_plan: "计划与当前店铺不一致"
+  other_plan: "计划与当前店铺不一致",
+  paused: "此店铺已在看板停用监控"
 };
 const key = id => "monitor:" + id;
 const alarmName = id => "refresh:" + id;
