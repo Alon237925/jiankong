@@ -182,16 +182,18 @@ function shopIssue(shop) {
   return budgetLabel[shop.budget_state] || '部分数据未更新';
 }
 
+let miniState = { tone: 'info', status: '等待店铺上报', totals: '', alert: '', time: '' };
+
 function renderStatus() {
   const now = clock(summary.now);
   $('connection').className = connected ? 'online' : 'disconnected';
   $('connection').textContent = connected ? '本机已连接 · ' + now : '服务中断 · 最后同步 ' + now;
-  $('stripTime').textContent = now;
+  miniState.time = now;
   if (!connected) {
-    $('stripStatus').textContent = '服务中断';
-    $('stripTotals').textContent = '';
-    $('stripAlert').textContent = '数据已过期，等待重新连接';
-    $('compact').className = 'strip critical';
+    miniState.tone = 'critical';
+    miniState.status = '服务中断';
+    miniState.totals = '';
+    miniState.alert = '数据已过期，等待重新连接';
   }
   renderMini();
 }
@@ -224,12 +226,11 @@ function renderOverview(shops) {
 
   const first = shops[0];
   const worst = first ? level(first) : 'info';
-  $('compact').className = 'strip ' + worst;
-  $('stripStatus').textContent = first ? severityLabel[worst] + ' · ' + activeCount + '/' + shops.length + ' 店已更新'
+  miniState.tone = worst;
+  miniState.status = first ? severityLabel[worst] + ' · ' + activeCount + '/' + shops.length + ' 店已更新'
     : summary.paused_shops.length ? '所有店铺已停用监控' : '等待店铺上报';
-  $('stripTotals').textContent = first ? basis + ' ' + spending + ' / ' + limit + '  ·  ' + total + ' 单' : '';
-  $('stripAlert').textContent = first && worst !== 'none'
-    ? shopTitle(first) + ' · ' + shopIssue(first) : '';
+  miniState.totals = first ? basis + ' ' + spending + ' / ' + limit + '  ·  ' + total + ' 单' : '';
+  miniState.alert = first && worst !== 'none' ? shopTitle(first) + ' · ' + shopIssue(first) : '';
 }
 
 function render() {
@@ -532,12 +533,6 @@ $('editForm').addEventListener('submit', async event => {
   }
 });
 
-function compactMode(compact) {
-  $('expanded').hidden = compact;
-  $('compact').hidden = !compact;
-  localStorage.setItem('compact', compact ? '1' : '0');
-}
-
 // 两个窗口共用一份汇总，由可见的小窗接手轮询，避免后台主标签页的计时器被节流。
 function startPolling() {
   window.clearInterval(pollTimer);
@@ -557,16 +552,15 @@ function miniControls(opening = false) {
 function renderMini() {
   if (!pipWindow || pipWindow.closed) return;
   const doc = pipWindow.document;
-  const tone = levels.find(name => $('compact').classList.contains(name));
-  doc.querySelector('.mini').className = 'mini ' + tone;
-  doc.getElementById('miniStatus').textContent = $('stripStatus').textContent;
-  doc.getElementById('miniTime').textContent = (connected ? '同步 ' : '最后同步 ') + $('stripTime').textContent;
+  doc.querySelector('.mini').className = 'mini ' + miniState.tone;
+  doc.getElementById('miniStatus').textContent = miniState.status;
+  doc.getElementById('miniTime').textContent = (connected ? '同步 ' : '最后同步 ') + miniState.time;
   const shops = summary.shops;
   const empty = summary.paused_shops.length ? '可回到看板恢复店铺监控' : '请在扩展中指定监控页签';
   doc.getElementById('miniTotals').textContent = connected
-    ? $('stripTotals').textContent || empty : '数据已过期，等待重新连接';
+    ? miniState.totals || empty : '数据已过期，等待重新连接';
   doc.getElementById('miniDetail').textContent = connected
-    ? $('stripAlert').textContent || (shops.length ? '暂无告警' : '') : '请检查本机服务是否运行';
+    ? miniState.alert || (shops.length ? '暂无告警' : '') : '请检查本机服务是否运行';
   const issues = [];
   const stale = shops.filter(shop => sources.some(([key]) => {
     const last = shop['last_' + key + '_success_at'];
@@ -595,7 +589,7 @@ function closeMini() {
 async function toggleMini() {
   if (pipWindow) return closeMini();
   if (!window.documentPictureInPicture?.requestWindow) {
-    notice('当前浏览器不支持置顶小窗，可使用精简状态条。');
+    notice('当前浏览器不支持置顶小窗，请使用最新版 Chrome。');
     return;
   }
   miniControls(true);
@@ -615,7 +609,6 @@ async function toggleMini() {
     doc.head.append(style);
     doc.body.append(doc.importNode($('miniTemplate').content, true));
     doc.querySelector('.mini').addEventListener('click', () => {
-      compactMode(false);
       window.focus();
       closeMini();
     });
@@ -623,7 +616,7 @@ async function toggleMini() {
     startPolling();
   } catch {
     closeMini();
-    notice('无法打开置顶小窗，请在 Chrome 看板中重试或使用精简状态条。');
+    notice('无法打开置顶小窗，请在 Chrome 看板中重试。');
   } finally {
     miniControls();
   }
@@ -711,8 +704,6 @@ $('testWebhook').addEventListener('click', async event => {
     control.disabled = false;
   }
 });
-$('collapse').addEventListener('click', () => compactMode(true));
-$('expandBoard').addEventListener('click', () => compactMode(false));
 $('openEvents').addEventListener('click', () => {
   renderEvents();
   $('eventLog').showModal();
@@ -733,6 +724,5 @@ $('connect').addEventListener('submit', async event => {
   await refresh();
   submit.disabled = false;
 });
-compactMode(localStorage.getItem('compact') === '1');
 refresh();
 startPolling();
