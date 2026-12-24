@@ -456,6 +456,13 @@ class Engine:
                             info_captured_at=captured, info_error=error)
         elif source == "range_report":
             values = {k: payload.get(k) for k in REPORT_FIELDS}
+            # 部分未开通结算券的店铺接口不返回 coupon_spend_cents / marketing_spend_cents，缺省按 0 / 现金花费补齐。
+            if values["coupon_spend_cents"] is None:
+                values["coupon_spend_cents"] = 0
+            if values["marketing_spend_cents"] is None and number(values["report_cash_spend_cents"]):
+                values["marketing_spend_cents"] = values["report_cash_spend_cents"] + (
+                    values["coupon_spend_cents"] if number(values["coupon_spend_cents"]) else 0
+                )
             missing = [k for k, v in values.items() if not number(v)]
             error = "、".join(missing)
             if error:

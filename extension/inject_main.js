@@ -119,7 +119,7 @@
     return { source, pageSessionId, seq: ++requestSeq, startedAt: Date.now(), summary };
   }
 
-  function extract(source, data) {
+  function extract(source, data, summary) {
     if (!data) return null;
     if (source === "info") {
       const plan = data.planInfo || {};
@@ -150,9 +150,11 @@
         }
       };
     }
-    const ads = data.adInfos;
-    if (data.smartPromotionAssistInfo == null || !Array.isArray(ads) ||
-        !ads.every(ad => ad.scenesMode === 3)) return null;
+    const ads = Array.isArray(data.adInfos) ? data.adInfos
+      : (data.adInfos == null && data.totalAdNum === 0 ? [] : null);
+    const isSmart = data.smartPromotionAssistInfo != null ||
+      (summary?.scenes?.length > 0 && summary.scenes.every(s => s === 3));
+    if (!isSmart || !ads || !ads.every(ad => ad.scenesMode === 3)) return null;
     return {
       platform_updated_at: data.reportLatestUpdateTime,
       total: data.totalAdNum,
@@ -181,7 +183,7 @@
     if (ctx.pageSessionId !== pageSessionId || !onList()) return;
     emit({ type: "sample", source: ctx.source, seq: ctx.seq, startedAt: ctx.startedAt, capturedAt,
            summary: { ...summary, smartTabActive: isSmartTabActive(), mallName: readMallName() },
-           data: extract(ctx.source, result) });
+           data: extract(ctx.source, result, summary) });
   }
 
   const originalFetch = window.fetch;
