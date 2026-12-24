@@ -28,27 +28,24 @@ WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias", "/api
 
 def load_config():
     path = ROOT / "config.json"
+    created = False
     try:
         with path.open(encoding="utf-8") as f:
             config = json.load(f)
     except FileNotFoundError:
         with (ROOT / "config.example.json").open(encoding="utf-8") as f:
             config = json.load(f)
-    generated = {}
-    for key in ("report_token", "admin_token"):
-        if not config.get(key):
-            generated[key] = config[key] = secrets.token_urlsafe(32)
-    if config["report_token"] == config["admin_token"]:
+        created = True
+    report_token = config.get("report_token") or ""
+    admin_token = config.get("admin_token") or ""
+    if report_token and admin_token and report_token == admin_token:
         raise ValueError("上报和管理令牌必须不同")
-    if generated:
+    if created:
         with path.open("w", encoding="utf-8") as f:
             if os.name == "posix":
                 os.chmod(path, 0o600)
             json.dump(config, f, indent=2, ensure_ascii=False)
             f.write("\n")
-        print("首次生成的令牌如下，请分别填入扩展与本机看板。后续可从 server/config.json 查看。")
-        for name, value in generated.items():
-            print(f"{name} = {value}")
     return config
 
 
@@ -210,9 +207,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command == "POST" and not report and origin is None:
             return 403
         key = "report_token" if report else "admin_token"
-        auth = self.headers.get("Authorization", "")
-        if not secrets.compare_digest(auth.encode(), ("Bearer " + self.server.config[key]).encode()):
-            return 401
+        expected = self.server.config.get(key) or ""
+        if expected:
+            auth = self.headers.get("Authorization", "")
+            if not secrets.compare_digest(auth.encode(), ("Bearer " + expected).encode()):
+                return 401
         return 0
 
     def test_webhook(self, conn):

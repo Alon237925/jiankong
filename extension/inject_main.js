@@ -71,10 +71,13 @@
       } else if (value && typeof value === "object") {
         Object.entries(value).forEach(([k, v]) => visit(k, v));
       } else if (value !== null && value !== undefined && String(value).trim()) {
-        switch (key.replaceAll("_", "").toLowerCase()) {
-          case "planid": case "planids": case "planidlist":
+        const normalized = key.replaceAll("_", "").toLowerCase();
+        // 忽略拼多多「对比时间：昨日」带入的对比日期参数。
+        if (/compare|contrast/.test(normalized)) return;
+        switch (normalized) {
+          case "planid": case "planids": case "planidlist": case "smartplanid": case "entityid":
             summary.plans.push(String(value)); break;
-          case "scenesmode": case "scenemode":
+          case "scenesmode": case "scenemode": case "adscenesmode":
             summary.scenes.push(Number(value)); break;
           case "startdate": case "enddate": case "begindate": case "statdate":
           case "starttime": case "endtime": case "begintime": case "date": case "daterange":
@@ -160,11 +163,17 @@
     };
   }
 
+  function isSmartTabActive() {
+    const text = document.body?.innerText || "";
+    return text.includes("总预算日限额") || text.includes("已托管商品");
+  }
+
   async function receive(ctx, result, capturedAt) {
     const summary = await ctx.summary;
     updateSession();
     if (ctx.pageSessionId !== pageSessionId || !onList()) return;
-    emit({ type: "sample", source: ctx.source, seq: ctx.seq, startedAt: ctx.startedAt, capturedAt, summary,
+    emit({ type: "sample", source: ctx.source, seq: ctx.seq, startedAt: ctx.startedAt, capturedAt,
+           summary: { ...summary, smartTabActive: isSmartTabActive() },
            data: extract(ctx.source, result) });
   }
 

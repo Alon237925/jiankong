@@ -5,6 +5,25 @@
   let pageSessionId;
   let lastBlocked = "";
   let scheduled = false;
+  let lastTabSwitch = 0;
+
+  function ensureSmartTab() {
+    if (!monitored || !/^\/goods\/promotion\/list\/?$/.test(location.pathname)) return;
+    if (Date.now() - lastActivity < 5000 || Date.now() - lastTabSwitch < 4000) return;
+    const text = document.body?.innerText || "";
+    if (text.includes("总预算日限额") && text.includes("已托管商品")) return;
+    // 仅只读切换至「全店托管」查看页签，不触碰任何投放设置按钮。
+    const candidates = [...document.querySelectorAll('[role="tab"], button, div, span, li, a')];
+    const target = candidates.find(el => {
+      if (el.children.length > 2) return false;
+      if ((el.textContent || "").trim() !== "全店托管") return false;
+      return visible(el);
+    });
+    if (target) {
+      lastTabSwitch = Date.now();
+      target.click();
+    }
+  }
 
   function send(message) {
     return chrome.runtime.sendMessage(message).catch(() => {
@@ -15,7 +34,10 @@
 
   const ready = send({ type: "is-monitored" }).then(result => {
     monitored = !!result?.enabled;
-    if (monitored) inspect();
+    if (monitored) {
+      inspect();
+      ensureSmartTab();
+    }
   });
 
   for (const event of ["mousemove", "click", "keydown", "pointerdown"]) {
@@ -64,7 +86,10 @@
     scheduled = true;
     setTimeout(() => {
       scheduled = false;
-      if (monitored) inspect();
+      if (monitored) {
+        inspect();
+        ensureSmartTab();
+      }
     }, 300);
   });
   observer.observe(document, {

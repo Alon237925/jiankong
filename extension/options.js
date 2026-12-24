@@ -6,14 +6,15 @@ const feedback = document.getElementById("feedback");
 function configured() {
   token.value = "";
   token.required = false;
-  token.placeholder = "已保存 · 留空保留当前密钥";
+  token.placeholder = "可选 · 已保存（留空保留）";
 }
 
 chrome.runtime.sendMessage({ type: "settings" }).then(settings => {
   port.value = settings.port;
   debug.checked = settings.debug;
+  token.required = false;
   if (settings.configured) configured();
-  else token.required = true;
+  else token.placeholder = "可选 · 默认免密直连";
 });
 
 document.querySelector("form").onsubmit = async event => {

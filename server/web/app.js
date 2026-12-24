@@ -26,7 +26,7 @@ const money = cents => cents == null ? '—' : '¥' + amounts.format(cents / 100
 const sum = (shops, field) => shops.reduce((n, shop) => n + shop[field], 0);
 const shopTitle = shop => shop.shop_alias || '店铺 ' + shop.mall_id;
 
-let token = localStorage.getItem('admin_token');
+let token = localStorage.getItem('admin_token') || '';
 let summary;
 let connected = false;
 let onlyAttention = false;
@@ -96,7 +96,8 @@ function disconnect(reason) {
 }
 
 async function request(path, body) {
-  const headers = { Authorization: 'Bearer ' + token };
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
   const options = { headers, cache: 'no-store' };
   if (body) {
     options.method = 'POST';
@@ -118,7 +119,8 @@ async function refresh() {
   try {
     const data = await request('summary');
     if (current !== requestNumber) return;
-    localStorage.setItem('admin_token', token);
+    if (token) localStorage.setItem('admin_token', token);
+    else localStorage.removeItem('admin_token');
     $('token').value = '';
     $('login').hidden = true;
     $('dashboard').hidden = false;
@@ -539,7 +541,7 @@ function compactMode(compact) {
 // 两个窗口共用一份汇总，由可见的小窗接手轮询，避免后台主标签页的计时器被节流。
 function startPolling() {
   window.clearInterval(pollTimer);
-  const poll = () => { if (token && summary) refresh(); };
+  const poll = () => { if (summary) refresh(); };
   if (pipWindow) pipWindow.setInterval(poll, 5000);
   else pollTimer = window.setInterval(poll, 5000);
 }
@@ -637,9 +639,9 @@ $('testWebhook').addEventListener('click', async event => {
   label.textContent = '正在发送…';
   try {
     const result = await request('test-webhook', {});
-    if (token) notice(result.ok ? '机器人已受理测试推送。' : '测试推送未受理，请检查推送配置。');
+    if (connected) notice(result.ok ? '机器人已受理测试推送。' : '测试推送未受理，请检查推送配置。');
   } catch (error) {
-    if (token) notice(error.status ? error.message : '测试推送失败，请检查本机服务。');
+    if (connected) notice(error.status ? error.message : '测试推送失败，请检查本机服务。');
   } finally {
     label.textContent = '发送测试推送';
     control.disabled = false;
@@ -668,5 +670,5 @@ $('connect').addEventListener('submit', async event => {
   submit.disabled = false;
 });
 compactMode(localStorage.getItem('compact') === '1');
-if (token) refresh();
+refresh();
 startPolling();

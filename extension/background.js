@@ -67,15 +67,13 @@ async function connection(success) {
 
 async function report(state, record) {
   const { port, report_token, debug } = await settings();
-  if (!report_token) {
-    state.note = "请先填写上报密钥";
-    return false;
-  }
+  const headers = { "Content-Type": "application/json" };
+  if (report_token) headers.Authorization = "Bearer " + report_token;
   let response, result;
   try {
     response = await fetch("http://127.0.0.1:" + port + "/api/report", {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + report_token },
+      headers,
       body: JSON.stringify(record),
       signal: AbortSignal.timeout(6000)
     });
@@ -234,18 +232,29 @@ async function sample(id, state, msg) {
   const name = source === "item_list" ? "v3/list" : "queryRangeReport";
   const day = today(capturedAt);
   let skipped = "";
+  let silentSkip = false;
   if (summary.unreadable) skipped = "请求体无法解析";
   else if (!data) skipped = "非全店托管响应或响应为空";
   else if (summary.filtered) skipped = "关键词或商品筛选";
-  else if (summary.dates.some(d => d !== day)) skipped = "非当日请求或日期格式待核对";
-  else if (summary.scenes.some(s => s !== 3)) skipped = "其他推广场景";
   else if (source === "range_report") {
-    if (!summary.scenes.length && !summary.plans.length) skipped = "未识别场景或计划字段";
-    else if (!data.dates.length || data.dates.some(d => d !== day)) skipped = "缺少可核对的当日报表日期";
+    // 托管数据默认勾选「对比时间：昨日」，以响应体 dailyReportList 日期为准，昨日对比请求静默忽略。
+    if (!data.dates.length) skipped = "缺少可核对的当日报表日期";
+    else if (data.dates.some(d => d !== day)) {
+      skipped = "对比昨日或历史日期报表";
+      silentSkip = true;
+    } else if (summary.scenes.some(s => s !== 3)) {
+      skipped = "其他推广场景";
+      silentSkip = true;
+    } else if (!summary.scenes.length && !summary.plans.length && !summary.smartTabActive) {
+      skipped = "未识别场景或计划字段";
+    }
+  } else {
+    if (summary.dates.some(d => d !== day)) skipped = "非当日请求或日期格式待核对";
+    else if (summary.scenes.some(s => s !== 3)) skipped = "其他推广场景";
   }
   if (debug) console.info("[Phase 0]", name, "请求键名", summary.keys, skipped || "进入归属判断");
   if (skipped) {
-    if (!state.last[source]) state.errors[source] = skipped;
+    if (!silentSkip && !state.last[source]) state.errors[source] = skipped;
     return;
   }
   if (!state.binding) return waitForInfo(id, state, msg);
@@ -359,7 +368,7 @@ async function fromExtension(message) {
   const { report_token } = await settings();
   const state = await currentTab(tabId);
   return {
-    enabled: !!state, target: route(tab.url) === "list", configured: !!report_token,
+    enabled: !!state, target: route(tab.url) === "list", configured: true,
     last: state?.binding ? state.last : {}, errors: state?.errors,
     status: state?.status, note: state?.note || Object.values(state?.errors || {})[0]
   };
