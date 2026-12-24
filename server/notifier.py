@@ -82,7 +82,55 @@ def alias(shop):
     return "未命名店铺" if name == f"店铺 {shop['mall_id']}" else name
 
 
-def alert_text(events, mask_amounts):
+def quota_tiers_lines(summary, mask_amounts=False, warn_remain_pct=20):
+    """按已超额、即将超额、额度充足三档整理各店已用/剩余额度。"""
+    shops = summary.get("shops") or []
+    if not shops:
+        return []
+    over, near, ok = [], [], []
+    warn_used_bp = max(1, min(99, 100 - int(warn_remain_pct))) * 100
+    for shop in shops:
+        state = shop.get("budget_state")
+        cap = shop.get("budget_limit_cents")
+        spent = shop.get("spend_cents")
+        name = alias(shop)
+        if state != "active" or cap is None or cap <= 0 or spent is None:
+            continue
+        bp = spent * 10000 // cap
+        if spent >= cap or shop.get("is_over_deducted"):
+            if mask_amounts:
+                extra = max(0, bp - 10000)
+                line = f"• {name}：已用 {bp / 100:.2f}%" + (f"（超额 {extra / 100:.2f}%）" if extra else "（已达限额）")
+            else:
+                diff = spent - cap
+                tail = f"超额 {rules.yuan(diff)}" if diff > 0 else "剩余 ¥0.00"
+                line = f"• {name}：已用 {rules.yuan(spent)} / {tail}（限额 {rules.yuan(cap)}）"
+            over.append(line)
+        elif bp >= warn_used_bp:
+            remain = max(0, cap - spent)
+            if mask_amounts:
+                line = f"• {name}：已用 {bp / 100:.2f}% / 剩余 {max(0, 10000 - bp) / 100:.2f}%"
+            else:
+                line = f"• {name}：已用 {rules.yuan(spent)} / 剩余 {rules.yuan(remain)}（限额 {rules.yuan(cap)}）"
+            near.append(line)
+        else:
+            remain = max(0, cap - spent)
+            if mask_amounts:
+                line = f"• {name}：已用 {bp / 100:.2f}% / 剩余 {max(0, 10000 - bp) / 100:.2f}%"
+            else:
+                line = f"• {name}：已用 {rules.yuan(spent)} / 剩余 {rules.yuan(remain)}（限额 {rules.yuan(cap)}）"
+            ok.append(line)
+    sections = []
+    sections.append(f"🔴 已超额（{len(over)}店）")
+    sections.extend(over or ["• 无"])
+    sections.append(f"🟡 即将超额（剩余 ≤ {int(warn_remain_pct)}%，{len(near)}店）")
+    sections.extend(near or ["• 无"])
+    sections.append(f"🟢 额度充足（{len(ok)}店）")
+    sections.extend(ok or ["• 无"])
+    return sections
+
+
+def alert_text(events, mask_amounts, summary=None, config=None):
     """手机仅用别名和规则摘要。不转发含商品名称、ID 或原始错误信息的本机文案。"""
     first = events[0]
     lines = [f"全店托管 · {alias(first)} · {LEVELS[first['severity']]}"]
@@ -101,10 +149,16 @@ def alert_text(events, mask_amounts):
         elif rule == "coverage_incomplete":
             text += "，" + event["body"]
         lines.append(text)
+    if summary:
+        warn_remain = (config or {}).get("webhook_remain_warn_pct", 20)
+        tier_lines = quota_tiers_lines(summary, mask_amounts=mask_amounts, warn_remain_pct=warn_remain)
+        if tier_lines:
+            lines.append("")
+            lines.extend(tier_lines)
     return "\n".join(lines)
 
 
-def heartbeat_messages(summary):
+def heartbeat_messages(summary, config=None):
     """更新数与看板三路时效一致。告警（含已静音）、覆盖和更新数分别判断。"""
     shops = summary["shops"]
     updated = 0
@@ -136,16 +190,22 @@ def heartbeat_messages(summary):
         if reasons:
             issues.append(alias(shop) + " · " + "、".join(reasons))
     header = f"全店托管 · 定时心跳\n本机服务在线，已更新 {updated}/{len(shops)} 店"
+    mask = bool((config or {}).get("webhook_mask_amounts", False))
+    warn_remain = int((config or {}).get("webhook_remain_warn_pct", 20))
+    tiers = quota_tiers_lines(summary, mask_amounts=mask, warn_remain_pct=warn_remain)
     if not issues:
-        yield header + ("\n监控正常" if shops else "\n暂无监控店铺")
+        status_line = "监控正常" if shops else "暂无监控店铺"
+        lines = [header, status_line] + ([""] + tiers if tiers else [])
+        yield "\n".join(lines)
         return
     # 企微文本上限为 2048 字节。按店拆分，确保每条都有本机状态和完整的更新数。
+    all_lines = issues + ([""] + tiers if tiers else [])
     message = header
-    for issue in issues:
-        if message != header and len((message + "\n" + issue).encode("utf-8")) > 2048:
+    for line in all_lines:
+        if message != header and len((message + "\n" + line).encode("utf-8")) > 2048:
             yield message
             message = header
-        message += "\n" + issue
+        message += "\n" + line
     yield message
 
 
@@ -163,7 +223,7 @@ def acknowledge(conn, now, event, remote):
              event["goods_id"], event["stat_date"], event["severity"], event["event_id"]))
 
 
-def dispatch(conn, clock, config, sender, retry=False, *, remote=False):
+def dispatch(conn, clock, config, sender, retry=False, *, remote=False, summary_provider=None):
     """每个渠道独立串行派发，重试仅由维护周期触发。列名取自固定映射。"""
     status, count = ("webhook_status", "webhook_retry_count") if remote else ("status", "retry_count")
     ttl = config.get("notification_ttl_seconds", 600) * 1000
@@ -191,7 +251,8 @@ def dispatch(conn, clock, config, sender, retry=False, *, remote=False):
             continue
         try:
             if remote:
-                sent = sender(alert_text(group, config.get("webhook_mask_amounts", False)))
+                snap = summary_provider(conn) if summary_provider else None
+                sent = sender(alert_text(group, config.get("webhook_mask_amounts", False), snap, config))
             else:
                 sent = sender(dict(group[0], body="；".join(event["body"] for event in group)))
         except Exception as error:

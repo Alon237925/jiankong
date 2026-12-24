@@ -205,45 +205,63 @@
         <h2 id="pushTitle">推送与提醒设置</h2>
         <button class="icon-button" type="button" data-close aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#close"/></svg></button>
       </div>
-      <p>电脑系统弹窗默认已开启；下方用于配置手机群机器人推送，保存后立即生效，无需重启服务。</p>
-      <fieldset>
-        <label>手机群推送
-          <select name="webhookEnabled">
-            <option value="0">关闭（仅电脑弹窗与响铃）</option>
-            <option value="1">开启（同时推送到手机群）</option>
-          </select>
-        </label>
-        <label>机器人平台
-          <select name="webhookType">
-            <option value="wecom">企业微信群机器人</option>
-            <option value="dingtalk">钉钉群机器人</option>
-            <option value="feishu">飞书群机器人</option>
-          </select>
-        </label>
+      <p class="dialog-lead">电脑弹窗默认开启；下方配置手机群机器人推送，保存后立即生效。</p>
+      <fieldset class="form-group">
+        <div class="form-section">机器人连接</div>
+        <div class="pair equal">
+          <label>手机群推送
+            <select name="webhookEnabled">
+              <option value="0">关闭</option>
+              <option value="1">开启</option>
+            </select>
+          </label>
+          <label>机器人平台
+            <select name="webhookType">
+              <option value="wecom">企业微信</option>
+              <option value="dingtalk">钉钉</option>
+              <option value="feishu">飞书</option>
+            </select>
+          </label>
+        </div>
         <label>Webhook 地址
           <input name="webhookUrl" type="url" placeholder="粘贴群机器人的 Webhook 地址" autocomplete="off">
         </label>
-        <label>加签密钥（可选，钉钉/飞书开启加签时填写）
-          <input name="webhookSecret" type="password" placeholder="留空表示不加签或保持原密钥" autocomplete="off">
+        <label>加签密钥（可选）
+          <input name="webhookSecret" type="password" placeholder="钉钉/飞书未开启加签可留空" autocomplete="off">
         </label>
-        <div class="pair">
-          <label>手机消息脱敏
-            <select name="maskAmounts">
-              <option value="0">显示金额与比例</option>
-              <option value="1">隐藏具体金额（仅发比例与单数）</option>
+      </fieldset>
+      <fieldset class="form-group">
+        <div class="form-section">推送时机与格式</div>
+        <div class="pair equal">
+          <label>剩余额度 ≤ (%) 推送
+            <input name="remainWarnPct" type="number" min="1" max="99" value="20" required>
+          </label>
+          <label>定时播报周期
+            <select name="heartbeatMinutes">
+              <option value="0">关闭定时播报</option>
+              <option value="30">每 0.5 小时</option>
+              <option value="60">每 1 小时</option>
+              <option value="120">每 2 小时</option>
+              <option value="240">每 4 小时</option>
+              <option value="360">每 6 小时</option>
             </select>
           </label>
-          <label>定时防失联心跳（分钟，0 为关闭）
-            <input name="heartbeatMinutes" type="number" min="0" max="1440" value="0">
-          </label>
         </div>
-        <small>Webhook 地址与密钥仅保存在本机 <code>server/config.json</code>，绝不上传第三方或代码仓库。</small>
+        <label>手机消息格式
+          <select name="maskAmounts">
+            <option value="0">三档完整播报（显示已用/剩余金额）</option>
+            <option value="1">三档脱敏播报（仅显示比例与单数）</option>
+          </select>
+        </label>
+        <small>每次推送按「已超额 / 即将超额 / 额度充足」三档展示全部店铺。地址与密钥仅保存在本机。</small>
       </fieldset>
       <p role="alert" class="error" id="pushError"></p>
-      <div class="dialog-actions">
+      <div class="dialog-actions split">
         <button class="outline" type="button" id="testLocalNotify">测试电脑弹窗</button>
-        <button class="outline" type="button" data-close>取消</button>
-        <button class="primary" id="savePush" type="submit">保存并生效</button>
+        <div class="dialog-actions-right">
+          <button class="outline" type="button" data-close>取消</button>
+          <button class="primary" id="savePush" type="submit">保存并生效</button>
+        </div>
       </div>
     </form>
   </dialog>

@@ -644,7 +644,15 @@ $('openPush').addEventListener('click', async () => {
     pushFields.webhookSecret.value = '';
     pushFields.webhookSecret.placeholder = s.has_webhook_secret ? '已配置（留空保留原密钥）' : '留空表示不加签';
     pushFields.maskAmounts.value = s.webhook_mask_amounts ? '1' : '0';
-    pushFields.heartbeatMinutes.value = s.heartbeat_interval_minutes || 0;
+    pushFields.remainWarnPct.value = s.webhook_remain_warn_pct ?? 20;
+    const mins = String(s.heartbeat_interval_minutes || 0);
+    if (![...pushFields.heartbeatMinutes.options].some(o => o.value === mins)) {
+      const opt = document.createElement('option');
+      opt.value = mins;
+      opt.textContent = `每 ${mins} 分钟`;
+      pushFields.heartbeatMinutes.append(opt);
+    }
+    pushFields.heartbeatMinutes.value = mins;
     $('pushDialog').showModal();
   } catch (error) {
     notice(error.message || '无法读取推送设置');
@@ -662,9 +670,11 @@ $('pushForm').addEventListener('submit', async event => {
       webhook_url: pushFields.webhookUrl.value.trim(),
       webhook_secret: pushFields.webhookSecret.value.trim(),
       webhook_mask_amounts: pushFields.maskAmounts.value === '1',
-      heartbeat_interval_minutes: pushFields.heartbeatMinutes.valueAsNumber || 0
+      webhook_remain_warn_pct: pushFields.remainWarnPct.valueAsNumber || 20,
+      heartbeat_interval_minutes: Number(pushFields.heartbeatMinutes.value) || 0
     });
     $('pushDialog').close();
+    await refresh();
     notice('推送设置已保存并立即生效');
   } catch (error) {
     $('pushError').textContent = error.message;

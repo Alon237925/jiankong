@@ -11,5 +11,6 @@
   "webhook_url": "",
   "webhook_secret": "",
   "webhook_mask_amounts": false,
+  "webhook_remain_warn_pct": 20,
   "heartbeat_interval_minutes": 0
 }

@@ -116,7 +116,7 @@ class Monitor(http.server.ThreadingHTTPServer):
         with conn:
             conn.execute("BEGIN")
             summary = rules.Engine(conn, now, self.config, self.active_since).summary()
-        for text in notifier.heartbeat_messages(summary):
+        for text in notifier.heartbeat_messages(summary, self.config):
             now = self.now(conn)
             if not rules.in_business_hours(now, self.config):
                 break
@@ -137,7 +137,12 @@ class Monitor(http.server.ThreadingHTTPServer):
             def send(text):
                 return webhook.send(self.config, text, self.now(conn))
 
-            notifier.dispatch(conn, self.now, self.config, send, retry, remote=True)
+            def get_summary(c):
+                with c:
+                    c.execute("BEGIN")
+                    return rules.Engine(c, self.now(c), self.config, self.active_since).summary()
+
+            notifier.dispatch(conn, self.now, self.config, send, retry, remote=True, summary_provider=get_summary)
             if retry:
                 self.send_heartbeat(conn)
 
@@ -230,9 +235,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not webhook.enabled(config):
             self.respond(400, {"ok": False, "error": "请先点击「推送设置」启用手机推送并填写机器人 Webhook 地址。"})
             return
+        with conn:
+            conn.execute("BEGIN")
+            summary = self.server.engine(conn).summary()
+        tiers = notifier.quota_tiers_lines(
+            summary,
+            mask_amounts=bool(config.get("webhook_mask_amounts", False)),
+            warn_remain_pct=int(config.get("webhook_remain_warn_pct", 20)),
+        )
+        lines = ["全店托管 · 额度测试推送", "本机服务在线，机器人连接正常。"]
+        if tiers:
+            lines.append("")
+            lines.extend(tiers)
         # 请求方不能指定接收地址或正文。错误响应不包含平台回执、URL 或异常内容。
         try:
-            sent = webhook.send(config, "全店托管 · 测试推送\n本机服务在线，机器人连接测试。", self.server.now(conn))
+            sent = webhook.send(config, "\n".join(lines), self.server.now(conn))
         except Exception as error:
             log_worker_error("测试推送", error)
             sent = False
@@ -250,6 +267,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "has_webhook_url": bool((c.get("webhook_url") or "").strip()),
             "has_webhook_secret": bool((c.get("webhook_secret") or "").strip()),
             "webhook_mask_amounts": bool(c.get("webhook_mask_amounts")),
+            "webhook_remain_warn_pct": int(c.get("webhook_remain_warn_pct", 20)),
             "heartbeat_interval_minutes": int(c.get("heartbeat_interval_minutes") or 0),
         })
 
@@ -261,7 +279,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raise ValueError("机器人类型仅支持 wecom / dingtalk / feishu")
         interval = int(data.get("heartbeat_interval_minutes", 0))
         if interval != 0 and not (15 <= interval <= 1440):
-            raise ValueError("定时心跳间隔应为 0（关闭）或 15～1440 分钟")
+            raise ValueError("定时推送间隔应为 0（关闭）或 15～1440 分钟")
+        remain_pct = int(data.get("webhook_remain_warn_pct", c.get("webhook_remain_warn_pct", 20)))
+        if not (1 <= remain_pct <= 99):
+            raise ValueError("剩余额度预警比例应为 1%～99%")
         new_url = str(data.get("webhook_url", "")).strip()
         if new_url and not (new_url.startswith("https://") or new_url.startswith("http://")):
             raise ValueError("Webhook 地址须以 https:// 或 http:// 开头")
@@ -275,14 +296,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         c["webhook_url"] = final_url
         c["webhook_secret"] = final_secret
         c["webhook_mask_amounts"] = bool(data.get("webhook_mask_amounts"))
+        c["webhook_remain_warn_pct"] = remain_pct
         c["heartbeat_interval_minutes"] = interval
         if self.server.config_path:
             save_config(c, self.server.config_path)
-        if not webhook.enabled(c):
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE shop_registry SET budget_warn_pct=?", (100 - remain_pct,))
+            if not webhook.enabled(c):
                 conn.execute("UPDATE notification_outbox SET webhook_status='expired' WHERE webhook_status='pending'")
-        else:
+        if webhook.enabled(c):
             self.server.webhook_ready.set()
         self.get_push_settings()
 
