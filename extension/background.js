@@ -155,7 +155,12 @@ async function sendBound(id, state, msg) {
   if (seq < bound.startSeq || !bound.plan_id) return;
   const { mall_id, plan_id } = bound;
   if (source === "range_report") {
-    // 顶部「推广数据（含稳定成本+全店托管）」也会调用 queryRangeReport（常带 entityId=mallId），非当前全店托管计划静默忽略。
+    // 校验 entityId 与当前店铺一致，且若有 planId 则匹配当前全店托管计划。
+    if (summary.entities?.length && summary.entities.some(e => e !== String(mall_id))) {
+      await pageState(id, state, "identity_error", "identity_mismatch");
+      state.errors[source] = "店铺或计划与当前页不符";
+      return;
+    }
     if (summary.plans.some(p => p !== String(plan_id))) return;
   } else if (summary.plans.some(p => p !== String(plan_id)) ||
       data.items?.some(item => String(item.mall_id) !== String(mall_id))) {
@@ -245,11 +250,10 @@ async function sample(id, state, msg) {
     else if (data.dates.some(d => d !== day)) {
       skipped = "对比昨日或历史日期报表";
       silentSkip = true;
-    } else if (summary.scenes.some(s => s !== 3)) {
+    } else if (!summary.scenes.length || summary.scenes.some(s => s !== 3)) {
+      // 仅接收 scenesModes 严格为 [3] 的全店托管报表，静默忽略顶部全店汇总（如 [1, 3] 或无 scenesModes）。
       skipped = "其他推广场景";
       silentSkip = true;
-    } else if (!summary.scenes.length && !summary.plans.length && !summary.smartTabActive) {
-      skipped = "未识别场景或计划字段";
     }
   } else {
     if (summary.dates.some(d => d !== day)) skipped = "非当日请求或日期格式待核对";

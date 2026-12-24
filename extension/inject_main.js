@@ -62,9 +62,9 @@
   // 调试仅记录键名，不保留搜索内容或原始请求体。
   function summarize(params, rawBody) {
     const keys = new Set();
-    const summary = { plans: [], scenes: [], dates: [], filtered: false, page: 1 };
+    const summary = { plans: [], entities: [], scenes: [], dates: [], filtered: false, page: 1 };
     function visit(key, value) {
-      if (/cookie|token|password|authorization|secret|session|anti.?content|sign(ature)?/i.test(key)) return;
+      if (/cookie|token|password|authorization|secret|session|anti.?content|crawlerinfo|sign(ature)?/i.test(key)) return;
       if (/^[a-z_][\w.]{0,63}$/i.test(key)) keys.add(key);
       if (Array.isArray(value)) {
         value.forEach(v => visit(key, v));
@@ -75,9 +75,11 @@
         // 忽略拼多多「对比时间：昨日」带入的对比日期参数。
         if (/compare|contrast/.test(normalized)) return;
         switch (normalized) {
-          case "planid": case "planids": case "planidlist": case "smartplanid": case "entityid":
+          case "planid": case "planids": case "planidlist": case "smartplanid":
             summary.plans.push(String(value)); break;
-          case "scenesmode": case "scenemode": case "adscenesmode":
+          case "entityid": case "mallid":
+            summary.entities.push(String(value)); break;
+          case "scenesmode": case "scenesmodes": case "scenemode": case "scenemodes": case "adscenesmode":
             summary.scenes.push(Number(value)); break;
           case "startdate": case "enddate": case "begindate": case "statdate":
           case "starttime": case "endtime": case "begintime": case "date": case "daterange":
