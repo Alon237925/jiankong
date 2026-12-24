@@ -170,12 +170,17 @@
     return text.includes("总预算日限额") || text.includes("已托管商品");
   }
 
+  function readMallName() {
+    const el = document.querySelector('[data-part="mallName"], [class*="AccountNew_mallName"]');
+    return (el?.textContent || "").trim().slice(0, 64);
+  }
+
   async function receive(ctx, result, capturedAt) {
     const summary = await ctx.summary;
     updateSession();
     if (ctx.pageSessionId !== pageSessionId || !onList()) return;
     emit({ type: "sample", source: ctx.source, seq: ctx.seq, startedAt: ctx.startedAt, capturedAt,
-           summary: { ...summary, smartTabActive: isSmartTabActive() },
+           summary: { ...summary, smartTabActive: isSmartTabActive(), mallName: readMallName() },
            data: extract(ctx.source, result) });
   }
 

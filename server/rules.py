@@ -390,8 +390,15 @@ class Engine:
             return False, "filtered"
         if source not in SOURCES and source != "page_state":
             raise ValueError("未知来源")
+        default_alias = f"店铺 {mall}"
+        shop_name = data.get("shop_name")
+        shop_name = shop_name.strip()[:64] if isinstance(shop_name, str) and shop_name.strip() else ""
         self.conn.execute("""INSERT INTO shop_registry(mall_id,shop_alias,registered_at)
-            VALUES(?,?,?) ON CONFLICT DO NOTHING""", (mall, f"店铺 {mall}", self.now))
+            VALUES(?,?,?) ON CONFLICT DO NOTHING""", (mall, shop_name or default_alias, self.now))
+        if shop_name:
+            # 仅在仍为默认名称「店铺 ID」时自动回填真实店铺名，不覆盖运营手动改过的别名。
+            self.conn.execute("""UPDATE shop_registry SET shop_alias=?
+                WHERE mall_id=? AND shop_alias=?""", (shop_name, mall, default_alias))
         key = (mall, self.date)
         self.conn.execute("INSERT OR IGNORE INTO shop_daily_state(mall_id,stat_date) VALUES (?,?)", key)
         shop = self.shop(mall)

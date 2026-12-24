@@ -170,7 +170,8 @@ async function sendBound(id, state, msg) {
   }
   const record = {
     source_api: source, mall_id, plan_id, stat_date: today(capturedAt),
-    platform_updated_at: data.platform_updated_at, captured_at: capturedAt
+    platform_updated_at: data.platform_updated_at, captured_at: capturedAt,
+    ...(summary.mallName ? { shop_name: summary.mallName } : {})
   };
   if (source === "range_report") {
     record.payload = data.payload;
@@ -219,7 +220,8 @@ async function bindInfo(id, state, msg) {
   const confirmed = Date.now();
   const accepted = await report(state, {
     source_api: "info", mall_id, plan_id, tab_id: id, page_session_id: state.pageSessionId,
-    captured_at: capturedAt, payload
+    captured_at: capturedAt, payload,
+    ...(msg.summary?.mallName ? { shop_name: msg.summary.mallName } : {})
   });
   if (accepted) await resume(id, state);
   for (const queued of queue) {
