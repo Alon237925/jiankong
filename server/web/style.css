@@ -196,6 +196,16 @@ input, select {
   display: block; width: 100%; min-height: 42px; background: white; font-size: 14px; font-weight: 430;
   border: 1px solid #cedad5; border-radius: 9px; padding: 9px 12px;
 }
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4 6l4 4 4-4' stroke='%2353676b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px 16px;
+  cursor: pointer;
+}
 label input, label select { margin-top: 6px; }
 input[readonly] { color: var(--muted); background: var(--paper); }
 input::placeholder { color: #81918f; }
