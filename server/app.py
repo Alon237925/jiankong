@@ -23,7 +23,18 @@ EXTENSION_ID = "hfaecenacbbimofohjoppgkmagfpcopc"
 EXTENSION_ORIGIN = "chrome-extension://" + EXTENSION_ID
 ASSETS = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
-WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias", "/api/test-webhook")
+WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias",
+          "/api/test-webhook", "/api/push-settings", "/api/test-local-notify")
+WEBHOOK_TYPES = ("wecom", "dingtalk", "feishu")
+
+
+def save_config(config, path=None):
+    target = path or (ROOT / "config.json")
+    with target.open("w", encoding="utf-8") as f:
+        if os.name == "posix":
+            os.chmod(target, 0o600)
+        json.dump(config, f, indent=2, ensure_ascii=False)
+        f.write("\n")
 
 
 def load_config():
@@ -217,7 +228,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def test_webhook(self, conn):
         config = self.server.config
         if not webhook.enabled(config):
-            self.respond(400, {"ok": False, "error": "请在本机配置中启用 Webhook 并填写地址，然后重启服务。"})
+            self.respond(400, {"ok": False, "error": "请先点击「推送设置」启用手机推送并填写机器人 Webhook 地址。"})
             return
         # 请求方不能指定接收地址或正文。错误响应不包含平台回执、URL 或异常内容。
         try:
@@ -229,6 +240,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.respond(200, {"ok": True})
         else:
             self.respond(502, {"ok": False, "error": "测试推送未受理，请检查网络、机器人类型、地址及安全设置。"})
+
+    def get_push_settings(self):
+        c = self.server.config
+        self.respond(200, {
+            "ok": True,
+            "webhook_enabled": bool(c.get("webhook_enabled")),
+            "webhook_type": c.get("webhook_type", "wecom"),
+            "has_webhook_url": bool((c.get("webhook_url") or "").strip()),
+            "has_webhook_secret": bool((c.get("webhook_secret") or "").strip()),
+            "webhook_mask_amounts": bool(c.get("webhook_mask_amounts")),
+            "heartbeat_interval_minutes": int(c.get("heartbeat_interval_minutes") or 0),
+        })
+
+    def update_push_settings(self, conn, data):
+        c = self.server.config
+        enabled = bool(data.get("webhook_enabled"))
+        wtype = str(data.get("webhook_type", c.get("webhook_type", "wecom"))).strip()
+        if wtype not in WEBHOOK_TYPES:
+            raise ValueError("机器人类型仅支持 wecom / dingtalk / feishu")
+        interval = int(data.get("heartbeat_interval_minutes", 0))
+        if interval != 0 and not (15 <= interval <= 1440):
+            raise ValueError("定时心跳间隔应为 0（关闭）或 15～1440 分钟")
+        new_url = str(data.get("webhook_url", "")).strip()
+        if new_url and not (new_url.startswith("https://") or new_url.startswith("http://")):
+            raise ValueError("Webhook 地址须以 https:// 或 http:// 开头")
+        final_url = "" if data.get("clear_url") else (new_url or (c.get("webhook_url") or "").strip())
+        if enabled and not final_url:
+            raise ValueError("启用手机推送前请填写 Webhook 地址")
+        new_secret = str(data.get("webhook_secret", "")).strip()
+        final_secret = "" if data.get("clear_secret") else (new_secret or (c.get("webhook_secret") or "").strip())
+        c["webhook_enabled"] = enabled
+        c["webhook_type"] = wtype
+        c["webhook_url"] = final_url
+        c["webhook_secret"] = final_secret
+        c["webhook_mask_amounts"] = bool(data.get("webhook_mask_amounts"))
+        c["heartbeat_interval_minutes"] = interval
+        if self.server.config_path:
+            save_config(c, self.server.config_path)
+        if not webhook.enabled(c):
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("UPDATE notification_outbox SET webhook_status='expired' WHERE webhook_status='pending'")
+        else:
+            self.server.webhook_ready.set()
+        self.get_push_settings()
+
+    def test_local_notify(self):
+        try:
+            sent = self.server.sender({"title": "全店托管 · 测试电脑通知", "body": "电脑系统弹窗与提示音工作正常。"})
+        except Exception as error:
+            log_worker_error("测试电脑通知", error)
+            sent = False
+        if sent:
+            self.respond(200, {"ok": True})
+        else:
+            self.respond(500, {"ok": False, "error": "发送电脑通知失败，请检查系统通知权限。"})
 
     def handle_request(self):
         self.path = self.path.partition("?")[0]
@@ -247,6 +314,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             if self.path == "/api/health":
                 self.respond(200, {"ok": True})
+                return
+            if self.path == "/api/push-settings":
+                self.get_push_settings()
                 return
             valid = self.path == "/api/summary"
         else:
@@ -267,6 +337,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise ValueError("请求体应为对象")
                 if self.path == "/api/test-webhook":
                     self.test_webhook(conn)
+                    return
+                if self.path == "/api/push-settings":
+                    self.update_push_settings(conn, data)
+                    return
+                if self.path == "/api/test-local-notify":
+                    self.test_local_notify()
                     return
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")
@@ -289,10 +365,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_OPTIONS = handle_request
 
 
-def create_server(config, db_path, clock=None, sender=None):
+def create_server(config, db_path, clock=None, sender=None, config_path=None):
     db.initialize(db_path)
     server = Monitor(("127.0.0.1", config.get("port", 18923)), Handler)
     server.config = config
+    server.config_path = config_path
     server.db_path = db_path
     server.clock = clock
     with contextlib.closing(db.connect(db_path)) as conn:
@@ -313,7 +390,7 @@ def main(open_dashboard=False):
     config = load_config()
     directory = ROOT / "data"
     directory.mkdir(exist_ok=True)
-    with create_server(config, directory / "monitor.db") as server:
+    with create_server(config, directory / "monitor.db", config_path=ROOT / "config.json") as server:
         stop = threading.Event()
         worker = threading.Thread(target=server.run_maintenance, args=(stop,), daemon=True)
         sender = threading.Thread(target=server.run_notifications, args=(stop,), daemon=True)

@@ -632,6 +632,60 @@ async function toggleMini() {
 for (const action of document.querySelectorAll('[data-pip]')) {
   action.addEventListener('click', toggleMini);
 }
+const pushFields = $('pushForm').elements;
+$('openPush').addEventListener('click', async () => {
+  $('pushError').textContent = '';
+  try {
+    const s = await request('push-settings');
+    pushFields.webhookEnabled.value = s.webhook_enabled ? '1' : '0';
+    pushFields.webhookType.value = s.webhook_type || 'wecom';
+    pushFields.webhookUrl.value = '';
+    pushFields.webhookUrl.placeholder = s.has_webhook_url ? '已配置（留空保留原地址）' : '粘贴群机器人的 Webhook 地址';
+    pushFields.webhookSecret.value = '';
+    pushFields.webhookSecret.placeholder = s.has_webhook_secret ? '已配置（留空保留原密钥）' : '留空表示不加签';
+    pushFields.maskAmounts.value = s.webhook_mask_amounts ? '1' : '0';
+    pushFields.heartbeatMinutes.value = s.heartbeat_interval_minutes || 0;
+    $('pushDialog').showModal();
+  } catch (error) {
+    notice(error.message || '无法读取推送设置');
+  }
+});
+
+$('pushForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  $('savePush').disabled = true;
+  $('pushError').textContent = '';
+  try {
+    await request('push-settings', {
+      webhook_enabled: pushFields.webhookEnabled.value === '1',
+      webhook_type: pushFields.webhookType.value,
+      webhook_url: pushFields.webhookUrl.value.trim(),
+      webhook_secret: pushFields.webhookSecret.value.trim(),
+      webhook_mask_amounts: pushFields.maskAmounts.value === '1',
+      heartbeat_interval_minutes: pushFields.heartbeatMinutes.valueAsNumber || 0
+    });
+    $('pushDialog').close();
+    notice('推送设置已保存并立即生效');
+  } catch (error) {
+    $('pushError').textContent = error.message;
+  } finally {
+    $('savePush').disabled = false;
+  }
+});
+
+$('testLocalNotify').addEventListener('click', async event => {
+  const btn = event.currentTarget;
+  btn.disabled = true;
+  try {
+    await request('test-local-notify', {});
+    notice('已发送电脑测试弹窗，请留意系统通知与提示音。');
+  } catch (error) {
+    $('pushError').textContent = error.message || '发送失败';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 $('testWebhook').addEventListener('click', async event => {
   const control = event.currentTarget;
   const label = control.querySelector('span');
