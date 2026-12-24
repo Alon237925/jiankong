@@ -58,6 +58,9 @@ def windows_notification(title, body):
 
 
 def system_notification(event):
+    if sys.platform.startswith("linux"):
+        # 云端 Linux 服务器无桌面通知中心，本机通道直接视为完成，由 Webhook 与看板承载提醒。
+        return True
     title, body = event["title"], event["body"]
     if sys.platform == "win32":
         return windows_notification(title, body)
@@ -88,6 +91,7 @@ def quota_tiers_lines(summary, mask_amounts=False, warn_remain_pct=20):
     if not shops:
         return []
     over, near, ok = [], [], []
+    ok_spent_sum, ok_cap_sum = 0, 0
     warn_used_bp = max(1, min(99, 100 - int(warn_remain_pct))) * 100
     for shop in shops:
         state = shop.get("budget_state")
@@ -115,6 +119,8 @@ def quota_tiers_lines(summary, mask_amounts=False, warn_remain_pct=20):
             near.append(line)
         else:
             remain = max(0, cap - spent)
+            ok_spent_sum += spent
+            ok_cap_sum += cap
             if mask_amounts:
                 line = f"• {name}：已用 {bp / 100:.2f}% / 剩余 {max(0, 10000 - bp) / 100:.2f}%"
             else:
@@ -126,7 +132,16 @@ def quota_tiers_lines(summary, mask_amounts=False, warn_remain_pct=20):
     sections.append(f"🟡 即将超额（剩余 ≤ {int(warn_remain_pct)}%，{len(near)}店）")
     sections.extend(near or ["• 无"])
     sections.append(f"🟢 额度充足（{len(ok)}店）")
-    sections.extend(ok or ["• 无"])
+    if len(ok) > 10:
+        if mask_amounts:
+            sections.append(f"• 共 {len(ok)} 家店铺额度充足（避免刷屏已折叠汇总）")
+        else:
+            ok_remain = max(0, ok_cap_sum - ok_spent_sum)
+            sections.append(
+                f"• 共 {len(ok)} 店汇总：已用 {rules.yuan(ok_spent_sum)} / 剩余 {rules.yuan(ok_remain)}（限额合计 {rules.yuan(ok_cap_sum)}）"
+            )
+    else:
+        sections.extend(ok or ["• 无"])
     return sections
 
 

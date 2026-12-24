@@ -1,4 +1,6 @@
 {
+  "bind_host": "127.0.0.1",
+  "allowed_hosts": [],
   "port": 18923,
   "report_token": "",
   "admin_token": "",

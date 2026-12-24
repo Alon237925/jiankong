@@ -1,5 +1,19 @@
 const ORIGIN = "https://yingxiao.pinduoduo.com";
-const DEFAULTS = { port: 18923, report_token: "", debug: false };
+const FALLBACK_DEFAULTS = { server_url: "http://127.0.0.1:18923", port: 18923, report_token: "", debug: false };
+let bundledDefaultsPromise;
+function bundledDefaults() {
+  if (!bundledDefaultsPromise) {
+    bundledDefaultsPromise = fetch(chrome.runtime.getURL("defaults.json"))
+      .then(r => (r.ok ? r.json() : {}))
+      .catch(() => ({}));
+  }
+  return bundledDefaultsPromise;
+}
+function normalizeServerUrl(url, port) {
+  const raw = String(url || "").trim().replace(/\/+$/, "");
+  if (raw && /^https?:\/\//i.test(raw)) return raw;
+  return "http://127.0.0.1:" + (Number(port) || 18923);
+}
 const session = chrome.storage.session;
 const local = chrome.storage.local;
 const storageReady = local.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
@@ -23,7 +37,11 @@ const save = (id, state) => session.set({ [key(id)]: state });
 
 async function settings() {
   await storageReady;
-  return local.get(DEFAULTS);
+  const bundled = await bundledDefaults();
+  const base = { ...FALLBACK_DEFAULTS, ...bundled };
+  const stored = await local.get(base);
+  const server_url = normalizeServerUrl(stored.server_url, stored.port);
+  return { ...stored, server_url };
 }
 
 // 同一页签串行修改绑定，独立页签仍能并行上报。
@@ -66,12 +84,12 @@ async function connection(success) {
 }
 
 async function report(state, record) {
-  const { port, report_token, debug } = await settings();
+  const { server_url, report_token, debug } = await settings();
   const headers = { "Content-Type": "application/json" };
   if (report_token) headers.Authorization = "Bearer " + report_token;
   let response, result;
   try {
-    response = await fetch("http://127.0.0.1:" + port + "/api/report", {
+    response = await fetch(server_url + "/api/report", {
       method: "POST",
       headers,
       body: JSON.stringify(record),
@@ -79,7 +97,7 @@ async function report(state, record) {
     });
     if (response.ok) result = await response.json();
   } catch {
-    state.note = "本机服务未连接，检查端口及服务状态";
+    state.note = "监控服务未连接，请检查服务器地址与网络";
   }
   const success = response?.ok && result?.ok;
   await serial("connection", () => connection(success));
@@ -358,19 +376,21 @@ async function fromPage(id, sender, message) {
 async function fromExtension(message) {
   const { tabId, type } = message;
   if (type === "settings") {
-    const { port, report_token, debug } = await settings();
-    return { port, configured: !!report_token, debug };
+    const { server_url, port, report_token, debug } = await settings();
+    return { server_url, port, configured: !!report_token, debug };
   }
   if (type === "configure") {
-    const update = { port: message.port, debug: message.debug };
-    if (message.token) update.report_token = message.token;
+    const update = { debug: !!message.debug };
+    if (message.server_url) update.server_url = normalizeServerUrl(message.server_url, message.port);
+    if (message.port) update.port = message.port;
+    if (message.token !== undefined && message.token !== "") update.report_token = message.token;
     await storageReady;
     await local.set(update);
     return { ok: true };
   }
   if (type === "dashboard") {
-    const { port } = await settings();
-    await chrome.tabs.create({ url: "http://127.0.0.1:" + port + "/" });
+    const { server_url } = await settings();
+    await chrome.tabs.create({ url: server_url + "/" });
     return { ok: true };
   }
   if (type === "monitor") await serial(tabId, () => monitor(tabId, message.enabled));

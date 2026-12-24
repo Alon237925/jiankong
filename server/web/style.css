@@ -209,6 +209,9 @@ select {
 label input, label select { margin-top: 6px; }
 input[readonly] { color: var(--muted); background: var(--paper); }
 input::placeholder { color: #81918f; }
+.shops-heading { flex-wrap: wrap; gap: 10px; }
+.shop-search { width: 200px; min-height: 34px; padding: 5px 11px; font-size: 13px; margin-left: auto; }
+.shops-heading .tabs { margin-left: 0; }
 .pair { display: grid; grid-template-columns: 1.2fr 1fr; gap: 12px; align-items: end; }
 .pair.equal { grid-template-columns: 1fr 1fr; }
 .pair label { display: flex; flex-direction: column; justify-content: flex-end; }

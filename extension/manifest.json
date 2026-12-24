@@ -5,7 +5,7 @@
   "description": "在指定的全店托管页签采集本店预算、报表与商品单数，交由本机服务汇总。",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA26hsnFS57PX4QBL9+jG1Zb7Xt9t5SJgkz2Y+ghVXlcCr+xY09bhUwB18/yOB1IZihLYlGGLmeN/s2qIYJKh6OX3DhhGbOCSaj//Dhzf5ZkG4nfzrci2CXYWaau5joSNEKVGm0z6B5Rw0Dw504cHOUQqomnShW2lwXkGzYf/AI8QSqpc1VUwa77fvGXdrLkbvZIggopAmPXL+dvdmruwSZY5gJ1LsQ48jvIDwdoAPDvluhSsoLyjiMcOIvRlpN0tH4C6624PW2HxnWkON1ViiwBOKGvcdj9g7lkJw5S8LC5QFbkxWeGk5TjjnqHY8OIeP0+IWHSldNgK7+Uz5k7E6TQIDAQAB",
   "permissions": ["storage", "alarms", "notifications", "tabs"],
-  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js" },
   "icons": { "128": "icon.png" },
   "action": {

@@ -47,16 +47,23 @@ def load_config():
         with (ROOT / "config.example.json").open(encoding="utf-8") as f:
             config = json.load(f)
         created = True
+    bind_host = config.get("bind_host", "127.0.0.1")
+    is_public = bind_host not in ("127.0.0.1", "localhost")
+    generated = {}
+    if is_public:
+        for key in ("report_token", "admin_token"):
+            if not config.get(key):
+                generated[key] = config[key] = secrets.token_urlsafe(24)
     report_token = config.get("report_token") or ""
     admin_token = config.get("admin_token") or ""
     if report_token and admin_token and report_token == admin_token:
         raise ValueError("上报和管理令牌必须不同")
-    if created:
-        with path.open("w", encoding="utf-8") as f:
-            if os.name == "posix":
-                os.chmod(path, 0o600)
-            json.dump(config, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+    if created or generated:
+        save_config(config, path)
+        if generated:
+            print("云端监听模式已自动生成安全令牌（也可在 server/config.json 查看）：")
+            for name, value in generated.items():
+                print(f"{name} = {value}")
     return config
 
 
@@ -205,7 +212,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def authorize(self):
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
-        hosts = (f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}")
+        extra_hosts = self.server.config.get("allowed_hosts") or []
+        hosts = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}", *extra_hosts}
         if host not in hosts or len(self.headers.get_all("Host", [])) != 1:
             return 403
         report = self.path == "/api/report"
@@ -214,7 +222,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if report:
             if origin is not None and origin != EXTENSION_ORIGIN:
                 return 403
-        elif origin is not None and origin != "http://" + host:
+        elif origin is not None and origin not in ("http://" + host, "https://" + host):
             return 403
         if self.command == "OPTIONS":
             return 0 if report and origin == EXTENSION_ORIGIN else 403
@@ -390,7 +398,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 def create_server(config, db_path, clock=None, sender=None, config_path=None):
     db.initialize(db_path)
-    server = Monitor(("127.0.0.1", config.get("port", 18923)), Handler)
+    bind_host = config.get("bind_host", "127.0.0.1")
+    server = Monitor((bind_host, config.get("port", 18923)), Handler)
     server.config = config
     server.config_path = config_path
     server.db_path = db_path

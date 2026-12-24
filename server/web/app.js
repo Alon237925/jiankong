@@ -29,7 +29,8 @@ const shopTitle = shop => shop.shop_alias || '店铺 ' + shop.mall_id;
 let token = localStorage.getItem('admin_token') || '';
 let summary;
 let connected = false;
-let onlyAttention = false;
+let filterMode = 'all';
+let searchQuery = '';
 let requestNumber = 0;
 let editing;
 let toastTimer;
@@ -233,17 +234,38 @@ function renderOverview(shops) {
   miniState.alert = first && worst !== 'none' ? shopTitle(first) + ' · ' + shopIssue(first) : '';
 }
 
+function matchesFilter(shop) {
+  if (searchQuery) {
+    const q = searchQuery.toLowerCase();
+    const hay = (shopTitle(shop) + ' ' + shop.mall_id).toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  if (filterMode === 'all') return true;
+  if (filterMode === 'attention') return level(shop) !== 'none';
+  const cap = shop.budget_limit_cents;
+  const spent = shop.spend_cents;
+  const active = shop.budget_state === 'active' && cap > 0 && spent != null;
+  if (filterMode === 'over') return active && (spent >= cap || shop.is_over_deducted);
+  if (filterMode === 'near') {
+    if (!active || spent >= cap) return false;
+    return (spent * 10000 / cap) >= shop.budget_warn_pct * 100;
+  }
+  return true;
+}
+
 function render() {
   const shops = [...summary.shops].sort((a, b) => levels.indexOf(level(b)) - levels.indexOf(level(a)));
   renderOverview(shops);
   renderStatus();
-  const visible = shops.filter(s => !onlyAttention || level(s) !== 'none');
+  const visible = shops.filter(matchesFilter);
   $('empty').hidden = !!(shops.length || summary.paused_shops.length);
   renderPaused();
   $('noAlerts').hidden = !shops.length || !!visible.length;
   $('filter').hidden = !shops.length;
-  $('all').setAttribute('aria-pressed', !onlyAttention);
-  $('attention').setAttribute('aria-pressed', onlyAttention);
+  $('searchShop').hidden = !shops.length;
+  for (const btn of $('filter').querySelectorAll('[data-filter]')) {
+    btn.setAttribute('aria-pressed', btn.dataset.filter === filterMode);
+  }
 
   // 复用未变化的店铺节点，轮询不会打断输入或重置展开状态。
   const list = $('shops');
@@ -711,8 +733,16 @@ $('openEvents').addEventListener('click', () => {
 for (const btn of document.querySelectorAll('[data-close]')) {
   btn.addEventListener('click', () => btn.closest('dialog').close());
 }
-$('all').addEventListener('click', () => { onlyAttention = false; render(); });
-$('attention').addEventListener('click', () => { onlyAttention = true; render(); });
+for (const btn of $('filter').querySelectorAll('[data-filter]')) {
+  btn.addEventListener('click', () => {
+    filterMode = btn.dataset.filter;
+    render();
+  });
+}
+$('searchShop').addEventListener('input', event => {
+  searchQuery = event.currentTarget.value.trim();
+  if (summary) render();
+});
 $('refresh').addEventListener('click', refresh);
 $('connect').addEventListener('submit', async event => {
   event.preventDefault();

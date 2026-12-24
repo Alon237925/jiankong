@@ -123,9 +123,12 @@
         <div class="heading shops-heading">
           <h2>店铺监控</h2>
           <span class="counter" id="count"></span>
+          <input id="searchShop" class="shop-search" type="search" placeholder="搜店名或店铺 ID…" autocomplete="off">
           <div class="tabs" id="filter">
-            <button aria-pressed="true" id="all">全部店铺</button>
-            <button aria-pressed="false" id="attention">需关注</button>
+            <button aria-pressed="true" data-filter="all">全部</button>
+            <button aria-pressed="false" data-filter="over">已超额</button>
+            <button aria-pressed="false" data-filter="near">即将超额</button>
+            <button aria-pressed="false" data-filter="attention">需关注</button>
           </div>
         </div>
         <div id="shops"></div>

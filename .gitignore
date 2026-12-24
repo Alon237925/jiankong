@@ -1,4 +1,5 @@
 server/config.json
+extension/defaults.json
 server/data/
 *.db
 *.db-wal
