@@ -57,19 +57,32 @@
         [...document.querySelectorAll('input[type="password"]')].some(visible)) {
       return { state: "login_expired", reason: "login_visible" };
     }
-    const modals = [...document.querySelectorAll(
+    const dialogs = [...document.querySelectorAll(
       '[role="dialog"],[aria-modal="true"],.ant-modal,.semi-modal,dialog[open]'
     )].filter(visible);
+    const blockingModals = dialogs.filter(el =>
+      el.matches('[aria-modal="true"],.ant-modal,.semi-modal,dialog[open]') &&
+      !/AI\s*助理|原服务中心/.test(el.textContent || "")
+    );
     const captcha = [...document.querySelectorAll(
       '[id*="captcha" i],[class*="captcha" i],iframe[src*="captcha" i],iframe[src*="verify" i],.nc-container'
     )].some(visible);
     if (captcha || /\/(captcha|verify)(\/|$)/i.test(path) ||
-        modals.some(el => /验证码|安全验证|拖动滑块|滑动验证|拼图验证/.test(el.textContent))) {
+        dialogs.some(el => /验证码|安全验证|拖动滑块|滑动验证|拼图验证/.test(el.textContent))) {
       return { state: "captcha", reason: "verification_visible" };
     }
     if (!/^\/goods\/promotion\/list\/?$/.test(path)) return { state: "away", reason: "not_promotion" };
-    if (modals.length) return { state: "skipped_busy", reason: "modal_visible" };
-    if (Date.now() - lastActivity < 30000) return { state: "skipped_busy", reason: "recent_activity" };
+    // 仅在页签处于前台且近期有人工操作时跳过刷新，避免平台自动弹出的角落浮窗/公告导致无人值守掉线。
+    if (!document.hidden) {
+      const idleMs = Date.now() - lastActivity;
+      const active = document.activeElement;
+      const isEditing = document.hasFocus() && !!active && visible(active) && (
+        active.matches('input:not([type="hidden"]),textarea,select,[contenteditable="true"]') ||
+        active.isContentEditable
+      );
+      if (idleMs < 30000 || isEditing) return { state: "skipped_busy", reason: "recent_activity" };
+      if (blockingModals.length && idleMs < 120000) return { state: "skipped_busy", reason: "modal_visible" };
+    }
     return { state: "ok" };
   }
 

@@ -42,7 +42,6 @@ function render(view) {
   el("toggle").textContent = enabled ? "取消监控此页签" : "设为监控页签";
 }
 
-el("settings").onclick = () => chrome.runtime.openOptionsPage();
 el("open").onclick = () => chrome.runtime.sendMessage({ type: "dashboard" });
 el("toggle").onclick = async () => {
   el("toggle").disabled = true;

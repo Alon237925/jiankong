@@ -714,7 +714,6 @@ for (const btn of document.querySelectorAll('[data-close]')) {
 $('all').addEventListener('click', () => { onlyAttention = false; render(); });
 $('attention').addEventListener('click', () => { onlyAttention = true; render(); });
 $('refresh').addEventListener('click', refresh);
-$('logout').addEventListener('click', () => disconnect(''));
 $('connect').addEventListener('submit', async event => {
   event.preventDefault();
   token = $('token').value.trim();

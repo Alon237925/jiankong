@@ -19,14 +19,11 @@
         <span>http://127.0.0.1</span>
         <input type="number" id="port" min="1" max="65535" required value="18923">
       </div>
-      <label for="token">上报密钥 <code>report_token</code></label>
-      <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴本机服务生成的上报密钥">
-      <p class="hint">仅填写上报密钥。管理密钥 <code>admin_token</code> 在本机看板使用。</p>
       <label class="check">
         <input id="debug" type="checkbox">
-        <span>Phase 0 调试日志</span>
+        <span>调试日志</span>
       </label>
-      <p class="hint">在扩展的 Service Worker 控制台查看报表、列表的请求键名和筛选原因。日志不打印字段值。</p>
+      <p class="hint">在扩展的 Service Worker 控制台查看报表、列表的请求键名和筛选原因。</p>
       <div class="actions">
         <span id="feedback" role="status"></span>
         <button class="primary" type="submit">保存设置</button>
