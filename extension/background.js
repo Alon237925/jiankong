@@ -154,7 +154,10 @@ async function sendBound(id, state, msg) {
   const bound = state.binding;
   if (seq < bound.startSeq || !bound.plan_id) return;
   const { mall_id, plan_id } = bound;
-  if (summary.plans.some(p => p !== String(plan_id)) ||
+  if (source === "range_report") {
+    // 顶部「推广数据（含稳定成本+全店托管）」也会调用 queryRangeReport（常带 entityId=mallId），非当前全店托管计划静默忽略。
+    if (summary.plans.some(p => p !== String(plan_id))) return;
+  } else if (summary.plans.some(p => p !== String(plan_id)) ||
       data.items?.some(item => String(item.mall_id) !== String(mall_id))) {
     await pageState(id, state, "identity_error", "identity_mismatch");
     state.errors[source] = "店铺或计划与当前页不符";
@@ -279,11 +282,12 @@ async function monitor(id, enabled) {
   }
   const tab = await chrome.tabs.get(id);
   if (route(tab.url) !== "list") throw Error("请先进入商品推广的全店托管页面");
-  const state = { last: {}, errors: {}, infoSeq: 0, status: "waiting", note: "请刷新此页并确认仍在全店托管" };
+  const state = { last: {}, errors: {}, infoSeq: 0, status: "waiting", note: "正在自动刷新并采集数据…" };
   const result = await chrome.tabs.sendMessage(id, { type: "monitor", enabled }).catch(() => null);
   if (result) state.pageSessionId = result.pageSessionId;
   await save(id, state);
   await schedule(id);
+  await chrome.tabs.reload(id);
 }
 
 async function refresh(id) {
