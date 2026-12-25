@@ -36,6 +36,8 @@ let editing;
 let toastTimer;
 let pipWindow;
 let pipExpanded = false;
+let pipSelectedMallId = null;
+let pipUserPicked = false;
 let pollTimer;
 const expanded = new Set();
 const watchOnly = new Set();
@@ -580,10 +582,83 @@ function miniControls(opening = false) {
   }
 }
 
-const MINI_COLLAPSED = { width: 310, height: 74 };
+const MINI_COMPACT_W = 268;
+const MINI_ALERT_W = 440;
+const MINI_COLLAPSED_H = 42;
+
+function miniCollapsedWidth() {
+  if (!connected) return 320;
+  const shop = pickMiniShop(sortedMiniShops());
+  return shop && coldOverCount(shop) > 0 ? MINI_ALERT_W : MINI_COMPACT_W;
+}
+
+function shortNum(cents) {
+  if (cents == null) return '—';
+  const v = cents / 100;
+  return Number.isInteger(v) ? String(v) : v.toFixed(2).replace(/\.?0+$/, '');
+}
+
+function shopQuotaText(shop) {
+  if (shop.budget_state === 'disabled') return '未开启';
+  const s = shop.spend_cents;
+  const c = shop.budget_limit_cents;
+  if (s != null && c > 0) return shortNum(s) + '/' + shortNum(c);
+  return shortNum(s);
+}
+
+function shopQuotaClass(shop) {
+  const s = shop.spend_cents;
+  const c = shop.budget_limit_cents;
+  if (shop.budget_state !== 'active' || s == null || !(c > 0)) return '';
+  if (s >= c || shop.is_over_deducted) return 'over';
+  if ((s * 10000 / c) >= shop.budget_warn_pct * 100) return 'near';
+  return '';
+}
+
+function coldOverCount(shop) {
+  return (shop.alerts || []).filter(a => a.rule_type === 'cold_start_orders').length;
+}
+
+function sortedMiniShops() {
+  return [...(summary?.shops || [])].sort((a, b) => {
+    const diff = coldOverCount(b) - coldOverCount(a);
+    if (diff !== 0) return diff;
+    return levels.indexOf(level(b)) - levels.indexOf(level(a));
+  });
+}
+
+function pickMiniShop(shops) {
+  if (!shops.length) return null;
+  if (pipUserPicked && pipSelectedMallId != null) {
+    const found = shops.find(s => s.mall_id === pipSelectedMallId);
+    if (found) return found;
+  }
+  const hot = shops.find(s => coldOverCount(s) > 0);
+  if (hot) {
+    pipSelectedMallId = hot.mall_id;
+    return hot;
+  }
+  const existing = shops.find(s => s.mall_id === pipSelectedMallId);
+  if (existing) return existing;
+  const randomShop = shops[Math.floor(Math.random() * shops.length)];
+  pipSelectedMallId = randomShop.mall_id;
+  return randomShop;
+}
+
+function stepMiniShop(delta) {
+  const shops = sortedMiniShops();
+  if (shops.length <= 1) return;
+  const current = pickMiniShop(shops);
+  const idx = shops.findIndex(s => s.mall_id === current?.mall_id);
+  const next = shops[(idx + delta + shops.length) % shops.length];
+  pipSelectedMallId = next.mall_id;
+  pipUserPicked = true;
+  renderMini();
+  resizeMini();
+}
 
 function miniExpandedHeight(count) {
-  return Math.min(420, Math.max(168, 92 + Math.max(1, count) * 38));
+  return Math.min(420, Math.max(170, 88 + Math.max(1, count) * 33));
 }
 
 function resizeMini() {
@@ -593,9 +668,9 @@ function resizeMini() {
     const dh = Math.max(0, (pipWindow.outerHeight || 0) - (pipWindow.innerHeight || 0));
     if (pipExpanded) {
       const count = summary?.shops?.length || 1;
-      pipWindow.resizeTo(356 + dw, miniExpandedHeight(count) + dh);
+      pipWindow.resizeTo(400 + dw, miniExpandedHeight(count) + dh);
     } else {
-      pipWindow.resizeTo(MINI_COLLAPSED.width + dw, MINI_COLLAPSED.height + dh);
+      pipWindow.resizeTo(miniCollapsedWidth() + dw, MINI_COLLAPSED_H + dh);
     }
   } catch {
     // 部分浏览器在非用户手势下限制调整大小，忽略即可。
@@ -606,69 +681,100 @@ function renderMini() {
   if (!pipWindow || pipWindow.closed) return;
   const doc = pipWindow.document;
   const root = doc.querySelector('.mini');
-  root.className = 'mini ' + miniState.tone + (pipExpanded ? ' expanded' : '');
-  doc.getElementById('miniStatus').textContent = miniState.status;
-  doc.getElementById('miniTime').textContent = (connected ? '' : '断线 ') + miniState.time;
-  const toggleBtn = doc.getElementById('miniToggle');
-  toggleBtn.textContent = pipExpanded ? '收起 ▴' : '展开 ▾';
+  const shops = sortedMiniShops();
 
-  const shops = [...(summary?.shops || [])].sort((a, b) => levels.indexOf(level(b)) - levels.indexOf(level(a)));
-  const empty = summary.paused_shops.length ? '可回到看板恢复监控' : '请先在插件指定监控页签';
-  doc.getElementById('miniTotals').textContent = connected
-    ? miniState.totals || empty : '服务中断，等待重连';
-  const detail = doc.getElementById('miniDetail');
-  detail.textContent = connected ? (pipExpanded ? '' : (miniState.alert || '')) : '检查本机服务';
-  detail.hidden = !detail.textContent;
+  doc.getElementById('miniSingle').hidden = pipExpanded;
+  doc.getElementById('miniPanel').hidden = !pipExpanded;
 
-  const list = doc.getElementById('miniList');
-  list.hidden = !pipExpanded;
-  if (!pipExpanded) return;
+  if (!pipExpanded) {
+    const shop = pickMiniShop(shops);
+    const prevBtn = doc.getElementById('miniPrev');
+    const nextBtn = doc.getElementById('miniNext');
+    prevBtn.disabled = nextBtn.disabled = shops.length <= 1;
 
-  list.replaceChildren();
+    const nameEl = doc.getElementById('miniShopName');
+    const quotaEl = doc.getElementById('miniShopQuota');
+    const alertEl = doc.getElementById('miniShopAlert');
+
+    if (!connected) {
+      root.className = 'mini critical';
+      nameEl.textContent = '服务中断';
+      quotaEl.textContent = '';
+      quotaEl.className = 'mini-one-quota';
+      alertEl.textContent = '请检查本机服务是否运行';
+      alertEl.hidden = false;
+      return;
+    }
+    if (!shop) {
+      root.className = 'mini none';
+      nameEl.textContent = '暂无监控店铺';
+      quotaEl.textContent = '';
+      quotaEl.className = 'mini-one-quota';
+      alertEl.hidden = true;
+      return;
+    }
+    const overCold = coldOverCount(shop);
+    const threshold = shop.default_order_threshold ?? 5;
+    root.className = 'mini ' + (overCold > 0 ? 'critical' : level(shop));
+    nameEl.textContent = shopTitle(shop);
+    nameEl.title = shopTitle(shop);
+    quotaEl.textContent = shopQuotaText(shop);
+    quotaEl.className = 'mini-one-quota ' + shopQuotaClass(shop);
+    if (overCold > 0) {
+      alertEl.textContent = `提醒：已有 ${overCold} 条冷启动超出${threshold}单`;
+      alertEl.title = alertEl.textContent;
+      alertEl.hidden = false;
+    } else {
+      alertEl.textContent = '';
+      alertEl.hidden = true;
+    }
+    return;
+  }
+
+  // 次一级展开弹窗：三列 N 行
+  root.className = 'mini ' + miniState.tone;
+  doc.getElementById('miniPanelCount').textContent = `全部店铺（${shops.length}）`;
+  doc.getElementById('miniTime').textContent = (connected ? '同步 ' : '断线 ') + miniState.time;
+  const tbody = doc.getElementById('miniTbody');
+  tbody.replaceChildren();
   if (!shops.length) {
-    const p = doc.createElement('div');
-    p.className = 'mini-empty';
-    p.textContent = empty;
-    list.append(p);
+    const tr = doc.createElement('tr');
+    const td = doc.createElement('td');
+    td.colSpan = 3;
+    td.className = 'mini-empty-cell';
+    td.textContent = connected ? '暂无监控店铺' : '服务中断，等待重连';
+    tr.append(td);
+    tbody.append(tr);
     return;
   }
   for (const shop of shops) {
-    const lv = level(shop);
-    const row = doc.createElement('div');
-    row.className = 'mini-shop ' + lv;
+    const tr = doc.createElement('tr');
+    const overCold = coldOverCount(shop);
+    if (overCold > 0) tr.className = 'is-hot';
 
-    const left = doc.createElement('div');
-    left.className = 'mini-shop-left';
-    const dot = doc.createElement('span');
-    dot.className = 'mini-dot';
-    const name = doc.createElement('span');
-    name.className = 'mini-shop-name';
-    name.textContent = shopTitle(shop);
-    name.title = shopTitle(shop);
-    left.append(dot, name);
+    const tdName = doc.createElement('td');
+    tdName.textContent = shopTitle(shop);
+    tdName.title = shopTitle(shop);
 
-    const right = doc.createElement('div');
-    right.className = 'mini-shop-right';
-    const cost = doc.createElement('span');
-    cost.className = 'mini-shop-cost';
-    const spent = shop.spend_cents;
-    const cap = shop.budget_limit_cents;
-    if (shop.budget_state === 'disabled') {
-      cost.textContent = '未开启';
-    } else if (spent != null && cap > 0) {
-      cost.textContent = money(spent) + ' / ' + money(cap);
+    const tdQuota = doc.createElement('td');
+    tdQuota.textContent = shopQuotaText(shop);
+    tdQuota.className = shopQuotaClass(shop);
+
+    const tdCold = doc.createElement('td');
+    if (overCold > 0) {
+      const badge = doc.createElement('span');
+      badge.className = 'mini-hot-badge';
+      badge.textContent = overCold + ' 条';
+      tdCold.append(badge);
     } else {
-      cost.textContent = money(spent);
+      const zero = doc.createElement('span');
+      zero.className = 'mini-zero';
+      zero.textContent = '0';
+      tdCold.append(zero);
     }
-    const meta = doc.createElement('span');
-    meta.className = 'mini-shop-meta';
-    const netText = shop.net_orders != null ? shop.net_orders + '单' : '—';
-    const pctText = spent != null && cap > 0 ? Math.round(spent * 100 / cap) + '%' : '';
-    meta.textContent = [pctText, netText].filter(Boolean).join(' · ');
-    right.append(cost, meta);
 
-    row.append(left, right);
-    list.append(row);
+    tr.append(tdName, tdQuota, tdCold);
+    tbody.append(tr);
   }
 }
 
@@ -677,6 +783,7 @@ function closeMini() {
   const win = pipWindow;
   pipWindow = null;
   pipExpanded = false;
+  pipUserPicked = false;
   win.close();
   miniControls();
   startPolling();
@@ -684,6 +791,18 @@ function closeMini() {
 
 async function toggleMini() {
   if (pipWindow) return closeMini();
+  miniControls(true);
+  try {
+    const res = await request('open-float', {});
+    if (res?.mode === 'native') {
+      notice(res.already_running ? '系统悬浮条已在桌面置顶显示' : '已打开桌面原生置顶悬浮条（按住可拖动）');
+      return;
+    }
+  } catch {
+    // 忽略异常，回退浏览器小窗
+  } finally {
+    miniControls();
+  }
   if (!window.documentPictureInPicture?.requestWindow) {
     notice('当前浏览器不支持置顶小窗，请使用最新版 Chrome 或 Edge。');
     return;
@@ -691,7 +810,11 @@ async function toggleMini() {
   miniControls(true);
   try {
     pipExpanded = false;
-    const win = await window.documentPictureInPicture.requestWindow(MINI_COLLAPSED);
+    pipUserPicked = false;
+    pipSelectedMallId = null;
+    const win = await window.documentPictureInPicture.requestWindow({
+      width: miniCollapsedWidth(), height: MINI_COLLAPSED_H, disallowReturnToOpener: true
+    });
     if (!summary) return win.close();
     pipWindow = win;
     win.addEventListener('pagehide', () => {
@@ -705,8 +828,15 @@ async function toggleMini() {
     style.textContent = Array.from(document.styleSheets[0].cssRules, rule => rule.cssText).join('\n');
     doc.head.append(style);
     doc.body.append(doc.importNode($('miniTemplate').content, true));
-    doc.getElementById('miniToggle').addEventListener('click', () => {
-      pipExpanded = !pipExpanded;
+    doc.getElementById('miniPrev').addEventListener('click', () => stepMiniShop(-1));
+    doc.getElementById('miniNext').addEventListener('click', () => stepMiniShop(1));
+    doc.getElementById('miniExpand').addEventListener('click', () => {
+      pipExpanded = true;
+      renderMini();
+      resizeMini();
+    });
+    doc.getElementById('miniCollapse').addEventListener('click', () => {
+      pipExpanded = false;
       renderMini();
       resizeMini();
     });

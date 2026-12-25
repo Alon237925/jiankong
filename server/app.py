@@ -24,7 +24,7 @@ EXTENSION_ORIGIN = "chrome-extension://" + EXTENSION_ID
 ASSETS = {"/": ("index.html", "text/html"), "/index.html": ("index.html", "text/html"),
           "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 WRITES = ("/api/report", "/api/mute", "/api/watchlist", "/api/shop-alias",
-          "/api/test-webhook", "/api/push-settings", "/api/test-local-notify")
+          "/api/test-webhook", "/api/push-settings", "/api/test-local-notify", "/api/open-float")
 WEBHOOK_TYPES = ("wecom", "dingtalk", "feishu")
 
 
@@ -333,6 +333,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.webhook_ready.set()
         self.get_push_settings()
 
+    def open_float_window(self):
+        if sys.platform.startswith("linux"):
+            self.respond(200, {"ok": True, "mode": "pip"})
+            return
+        pid_file = ROOT / "data" / "float.pid"
+        if pid_file.exists():
+            try:
+                old_pid = int(pid_file.read_text(encoding="utf-8").strip())
+                if sys.platform == "win32":
+                    chk = subprocess.run(
+                        ["tasklist", "/FI", f"PID eq {old_pid}", "/NH"],
+                        capture_output=True, text=True, timeout=3,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if str(old_pid) in (chk.stdout or ""):
+                        self.respond(200, {"ok": True, "mode": "native", "already_running": True})
+                        return
+                else:
+                    os.kill(old_pid, 0)
+                    self.respond(200, {"ok": True, "mode": "native", "already_running": True})
+                    return
+            except Exception:
+                with contextlib.suppress(OSError):
+                    pid_file.unlink()
+        try:
+            if sys.platform == "win32":
+                script = ROOT / "win_float.ps1"
+                subprocess.Popen(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                     "-STA", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            else:
+                script = ROOT / "mac_float.py"
+                subprocess.Popen([sys.executable, str(script)], start_new_session=True)
+            self.respond(200, {"ok": True, "mode": "native"})
+        except Exception as error:
+            log_worker_error("打开系统悬浮条", error)
+            self.respond(500, {"ok": False, "error": "无法启动系统悬浮条"})
+
     def test_local_notify(self):
         try:
             sent = self.server.sender({"title": "全店托管 · 测试电脑通知", "body": "电脑系统弹窗与提示音工作正常。"})
@@ -390,6 +430,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 if self.path == "/api/test-local-notify":
                     self.test_local_notify()
+                    return
+                if self.path == "/api/open-float":
+                    self.open_float_window()
                     return
                 with conn:
                     conn.execute("BEGIN IMMEDIATE")

@@ -146,21 +146,40 @@
 
   <template id="miniTemplate">
     <div class="mini">
-      <div class="mini-bar">
-        <div class="mini-head">
-          <strong id="miniStatus"></strong>
-          <time id="miniTime"></time>
+      <div id="miniSingle" class="mini-single">
+        <div class="mini-arrows">
+          <button id="miniPrev" class="mini-arrow" type="button" title="上一家店铺" aria-label="上一家店铺">▲</button>
+          <button id="miniNext" class="mini-arrow" type="button" title="下一家店铺" aria-label="下一家店铺">▼</button>
+        </div>
+        <span id="miniShopName" class="mini-one-name"></span>
+        <span id="miniShopQuota" class="mini-one-quota"></span>
+        <span id="miniShopAlert" class="mini-one-alert" hidden></span>
+        <button id="miniExpand" class="mini-btn" type="button">展开</button>
+      </div>
+      <div id="miniPanel" class="mini-panel" hidden>
+        <div class="mini-panel-head">
+          <div class="mini-panel-title">
+            <strong id="miniPanelCount"></strong>
+            <time id="miniTime"></time>
+          </div>
           <div class="mini-btns">
-            <button id="miniToggle" class="mini-btn" type="button">展开 ▾</button>
-            <button id="miniBack" class="mini-btn ghost" type="button" title="返回主看板">看板 ↗</button>
+            <button id="miniCollapse" class="mini-btn" type="button">收起</button>
+            <button id="miniBack" class="mini-btn primary-mini" type="button">看板</button>
           </div>
         </div>
-        <div class="mini-summary">
-          <span id="miniTotals"></span>
-          <span id="miniDetail"></span>
+        <div class="mini-table-wrap">
+          <table class="mini-table">
+            <thead>
+              <tr>
+                <th>店铺名</th>
+                <th>花费/额度</th>
+                <th>冷启动超单</th>
+              </tr>
+            </thead>
+            <tbody id="miniTbody"></tbody>
+          </table>
         </div>
       </div>
-      <div id="miniList" class="mini-list" hidden></div>
     </div>
   </template>
 
