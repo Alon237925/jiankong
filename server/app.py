@@ -277,6 +277,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "webhook_mask_amounts": bool(c.get("webhook_mask_amounts")),
             "webhook_remain_warn_pct": int(c.get("webhook_remain_warn_pct", 20)),
             "heartbeat_interval_minutes": int(c.get("heartbeat_interval_minutes") or 0),
+            "refresh_min_minutes": int(c.get("refresh_min_minutes") or 5),
+            "refresh_max_minutes": int(c.get("refresh_max_minutes") or 8),
         })
 
     def update_push_settings(self, conn, data):
@@ -291,6 +293,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         remain_pct = int(data.get("webhook_remain_warn_pct", c.get("webhook_remain_warn_pct", 20)))
         if not (1 <= remain_pct <= 99):
             raise ValueError("剩余额度预警比例应为 1%～99%")
+        refresh_min = int(data.get("refresh_min_minutes", c.get("refresh_min_minutes", 5)))
+        refresh_max = int(data.get("refresh_max_minutes", c.get("refresh_max_minutes", 8)))
+        if not (1 <= refresh_min <= 60) or not (1 <= refresh_max <= 60):
+            raise ValueError("页面刷新间隔应为 1～60 分钟")
+        if refresh_min > refresh_max:
+            raise ValueError("最短刷新间隔不能大于最长刷新间隔")
         new_url = str(data.get("webhook_url", "")).strip()
         if new_url and not (new_url.startswith("https://") or new_url.startswith("http://")):
             raise ValueError("Webhook 地址须以 https:// 或 http:// 开头")
@@ -306,6 +314,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         c["webhook_mask_amounts"] = bool(data.get("webhook_mask_amounts"))
         c["webhook_remain_warn_pct"] = remain_pct
         c["heartbeat_interval_minutes"] = interval
+        c["refresh_min_minutes"] = refresh_min
+        c["refresh_max_minutes"] = refresh_max
         if self.server.config_path:
             save_config(c, self.server.config_path)
         with conn:
@@ -380,6 +390,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     engine = self.server.engine(conn)
                     if self.path == "/api/report":
                         result["accepted"], result["reason"] = engine.report(data)
+                        result["refresh_min_minutes"] = int(self.server.config.get("refresh_min_minutes") or 5)
+                        result["refresh_max_minutes"] = int(self.server.config.get("refresh_max_minutes") or 8)
                     else:
                         engine.manage(self.path, data)
                 # 上报已提交。唤醒通知线程，不让系统通知耗时占用扩展的上报超时窗口。

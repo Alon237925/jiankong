@@ -139,7 +139,7 @@
         </section>
         <section id="paused" class="paused" aria-label="已停用监控的店铺" hidden></section>
         <p class="empty" id="noAlerts" hidden>当前没有需要关注的店铺。</p>
-        <footer>合计仅含托管已开启、三路均在近 10 分钟内更新且花费与单数齐全的店铺。时间为北京时间，金额单位为元。</footer>
+        <footer id="footerHint">合计仅含托管已开启、三路均在有效期内更新且花费与单数齐全的店铺。时间为北京时间，金额单位为元。</footer>
       </div>
     </div>
   </main>
@@ -248,6 +248,18 @@
           </select>
         </label>
         <small>每次推送按「已超额 / 即将超额 / 额度充足」三档展示全部店铺。地址与密钥仅保存在本机。</small>
+      </fieldset>
+      <fieldset class="form-group">
+        <div class="form-section">采集刷新频率</div>
+        <div class="pair equal">
+          <label>最短间隔（分钟）
+            <input name="refreshMinMinutes" type="number" min="1" max="60" value="5" required>
+          </label>
+          <label>最长间隔（分钟）
+            <input name="refreshMaxMinutes" type="number" min="1" max="60" value="8" required>
+          </label>
+        </div>
+        <small>插件在设定区间内随机刷新拼多多推广页（默认 5～8 分钟，建议 ≥ 1 分钟），修改后各监控页签自动同步生效。</small>
       </fieldset>
       <p role="alert" class="error" id="pushError"></p>
       <div class="dialog-actions split">

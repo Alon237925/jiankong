@@ -1,5 +1,8 @@
 const ORIGIN = "https://yingxiao.pinduoduo.com";
-const FALLBACK_DEFAULTS = { server_url: "http://127.0.0.1:18923", port: 18923, report_token: "", debug: false };
+const FALLBACK_DEFAULTS = {
+  server_url: "http://127.0.0.1:18923", port: 18923, report_token: "", debug: false,
+  refresh_min_minutes: 5, refresh_max_minutes: 8
+};
 let bundledDefaultsPromise;
 function bundledDefaults() {
   if (!bundledDefaultsPromise) {
@@ -107,6 +110,14 @@ async function report(state, record) {
     return false;
   }
   state.note = "";
+  if (Number.isInteger(result.refresh_min_minutes) && Number.isInteger(result.refresh_max_minutes)) {
+    const rMin = Math.max(1, Math.min(60, result.refresh_min_minutes));
+    const rMax = Math.max(rMin, Math.min(60, result.refresh_max_minutes));
+    const cur = await settings();
+    if (cur.refresh_min_minutes !== rMin || cur.refresh_max_minutes !== rMax) {
+      await local.set({ refresh_min_minutes: rMin, refresh_max_minutes: rMax });
+    }
+  }
   if (debug) {
     const outcome = record.source_api === "page_state" ? record.reason :
       result.accepted ? "采集成功" : reasons[result.reason] || "未采纳";
@@ -288,8 +299,12 @@ async function sample(id, state, msg) {
   return sendBound(id, state, msg);
 }
 
-function schedule(id) {
-  return chrome.alarms.create(alarmName(id), { when: Date.now() + 130000 + Math.random() * 40000 });
+async function schedule(id) {
+  const s = await settings();
+  const minM = Math.max(1, Number(s.refresh_min_minutes) || 5);
+  const maxM = Math.max(minM, Number(s.refresh_max_minutes) || 8);
+  const delayMs = (minM + Math.random() * (maxM - minM)) * 60000;
+  return chrome.alarms.create(alarmName(id), { when: Date.now() + delayMs });
 }
 
 async function disable(id) {
@@ -395,10 +410,12 @@ async function fromExtension(message) {
   }
   if (type === "monitor") await serial(tabId, () => monitor(tabId, message.enabled));
   const tab = await chrome.tabs.get(tabId);
-  const { report_token } = await settings();
+  const s = await settings();
   const state = await currentTab(tabId);
   return {
     enabled: !!state, target: route(tab.url) === "list", configured: true,
+    refresh_min_minutes: Math.max(1, Number(s.refresh_min_minutes) || 5),
+    refresh_max_minutes: Math.max(1, Number(s.refresh_max_minutes) || 8),
     last: state?.binding ? state.last : {}, errors: state?.errors,
     status: state?.status, note: state?.note || Object.values(state?.errors || {})[0]
   };

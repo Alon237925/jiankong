@@ -19,6 +19,14 @@ REPORT_FIELDS = ("report_cash_spend_cents", "coupon_spend_cents", "marketing_spe
                  "total_orders", "net_orders")
 
 
+def stale_threshold_ms(config):
+    """动态掉线/过期阈值：未配置刷新上限时兼容旧的 10 分钟；否则至少 2 轮最大刷新周期 + 2 分钟。"""
+    max_min = (config or {}).get("refresh_max_minutes")
+    if max_min is None:
+        return 10 * MINUTE
+    return max(10, int(max_min) * 2 + 2) * MINUTE
+
+
 def in_business_hours(now, config):
     start, end = config.get("business_hours", [0, 24])
     hour = (now // 3600000 + 8) % 24
@@ -330,11 +338,13 @@ class Engine:
                     "identity_error": "本次采集无法确认店铺或计划归属", "dom_mismatch": "页面与接口数据不一致"}
         self.alert(shop, "page_state", "info" if state in messages else "none", messages.get(state, ""))
         since = max(self.active_since.get(None, 0), self.active_since.get(shop["mall_id"], 0))
+        stale_ms = stale_threshold_ms(self.config)
+        stale_min = stale_ms // MINUTE
         for name, label in LABELS.items():
             last = shop[f"last_{name}_success_at"] or shop["registered_at"]
-            offline = self.now - max(last, since) > 10*MINUTE
+            offline = self.now - max(last, since) > stale_ms
             self.alert(shop, "offline_" + name, "info" if offline else "none",
-                       label + "超过 10 分钟未成功更新")
+                       f"{label}超过 {stale_min} 分钟未成功更新")
         delayed = []
         if in_business_hours(self.now, self.config):
             for name in ("report", "list"):
@@ -350,7 +360,7 @@ class Engine:
     def coverage_alert(self, shop):
         # 当日尚无列表或列表已超时，交由列表掉线提醒，不重复报覆盖不全。
         last = shop["last_list_success_at"]
-        if shop["list_captured_at"] is None or last is None or self.now - last > 10*MINUTE:
+        if shop["list_captured_at"] is None or last is None or self.now - last > stale_threshold_ms(self.config):
             return
         _, coverage = self.items_and_coverage(shop)
         text = f"名单本轮 {coverage['round']}/{coverage['watched']}，近 10 分钟 {coverage['recent']} 件"
@@ -598,4 +608,7 @@ class Engine:
         paused = self.conn.execute("""SELECT mall_id,shop_alias FROM shop_registry
             WHERE is_monitored=0 ORDER BY mall_id""")
         return dict(ok=True, now=self.now, stat_date=self.date, spend_basis=self.basis,
+                    stale_ms=stale_threshold_ms(self.config),
+                    refresh_min_minutes=int(self.config.get("refresh_min_minutes") or 5),
+                    refresh_max_minutes=int(self.config.get("refresh_max_minutes") or 8),
                     shops=shops, paused_shops=[dict(row) for row in paused], events=[dict(row) for row in events])

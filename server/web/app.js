@@ -16,7 +16,7 @@ const rules = {
   field_missing: '字段异常', platform_delay: '平台数据延迟', page_state: '采集页异常'
 };
 const sources = [['info', '预算'], ['report', '报表'], ['list', '商品列表']];
-const TEN_MINUTES = 600000;
+const staleMs = () => (summary && summary.stale_ms) || 600000;
 const timeFormat = new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Shanghai', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit'
 });
@@ -143,7 +143,7 @@ async function refresh() {
 
 function sourceFresh(shop, source) {
   const success = shop['last_' + source + '_success_at'];
-  return shop[source + '_captured_at'] && success && success >= shop.resumed_at && summary.now - success <= TEN_MINUTES
+  return shop[source + '_captured_at'] && success && success >= shop.resumed_at && summary.now - success <= staleMs()
     && !shop[source + '_error'];
 }
 
@@ -219,6 +219,14 @@ function renderOverview(shops) {
   $('orders').textContent = total;
   $('net').textContent = '净成交  ' + net + ' 单';
   $('fresh').textContent = activeCount + ' / ' + shops.length;
+  const footer = $('footerHint');
+  if (footer && summary) {
+    const mins = Math.round(staleMs() / 60000);
+    const rMin = summary.refresh_min_minutes || 5;
+    const rMax = summary.refresh_max_minutes || 8;
+    const rangeText = rMin === rMax ? `每 ${rMin} 分钟刷新` : `每 ${rMin}～${rMax} 分钟随机刷新`;
+    footer.textContent = `当前采集策略：${rangeText}。合计仅含托管已开启、三路均在近 ${mins} 分钟内更新且花费与单数齐全的店铺。时间为北京时间，金额单位为元。`;
+  }
   $('included').textContent = '计入合计  ' + included.length + ' 店';
   $('alertCount').textContent = alerts.length;
   $('urgent').textContent = '其中告警  ' + urgent.length + ' 条';
@@ -586,7 +594,7 @@ function renderMini() {
   const issues = [];
   const stale = shops.filter(shop => sources.some(([key]) => {
     const last = shop['last_' + key + '_success_at'];
-    return last && summary.now - last > TEN_MINUTES;
+    return last && summary.now - last > staleMs();
   })).length;
   const partial = shops.filter(incomplete).length;
   if (stale) issues.push(stale + ' 店数据过期');
@@ -668,6 +676,8 @@ $('openPush').addEventListener('click', async () => {
       pushFields.heartbeatMinutes.append(opt);
     }
     pushFields.heartbeatMinutes.value = mins;
+    pushFields.refreshMinMinutes.value = s.refresh_min_minutes ?? 5;
+    pushFields.refreshMaxMinutes.value = s.refresh_max_minutes ?? 8;
     $('pushDialog').showModal();
   } catch (error) {
     notice(error.message || '无法读取推送设置');
@@ -686,7 +696,9 @@ $('pushForm').addEventListener('submit', async event => {
       webhook_secret: pushFields.webhookSecret.value.trim(),
       webhook_mask_amounts: pushFields.maskAmounts.value === '1',
       webhook_remain_warn_pct: pushFields.remainWarnPct.valueAsNumber || 20,
-      heartbeat_interval_minutes: Number(pushFields.heartbeatMinutes.value) || 0
+      heartbeat_interval_minutes: Number(pushFields.heartbeatMinutes.value) || 0,
+      refresh_min_minutes: pushFields.refreshMinMinutes.valueAsNumber || 5,
+      refresh_max_minutes: pushFields.refreshMaxMinutes.valueAsNumber || 8
     });
     $('pushDialog').close();
     await refresh();

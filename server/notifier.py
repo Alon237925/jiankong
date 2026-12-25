@@ -182,10 +182,11 @@ def heartbeat_messages(summary, config=None):
         alerts = {a["rule_type"] for a in shop["alerts"]}
         reasons = []
         fresh = not alerts.intersection(("page_state", "platform_delay"))
+        stale_ms = summary.get("stale_ms") or rules.stale_threshold_ms(config)
         for key, label in rules.LABELS.items():
             last = shop[f"last_{key}_success_at"]
             offline = "offline_" + key in alerts
-            stale = last is not None and summary["now"] - last > 10 * rules.MINUTE
+            stale = last is not None and summary["now"] - last > stale_ms
             if offline or stale or not last or last < shop["resumed_at"] or not shop[key + "_captured_at"]:
                 fresh = False
                 reason = label + ("掉线" if offline else "待更新")

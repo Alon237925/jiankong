@@ -20,10 +20,13 @@ function render(view) {
   }
   enabled = view.enabled;
   const now = Date.now();
+  const rMin = Math.max(1, Number(view.refresh_min_minutes) || 5);
+  const rMax = Math.max(rMin, Number(view.refresh_max_minutes) || 8);
+  const staleMs = Math.max(10, rMax * 2 + 2) * 60000;
   let stale = false;
   for (const key of sources) {
     const last = view.last?.[key];
-    const expired = last && now - last > 600000;
+    const expired = last && now - last > staleMs;
     const time = last ? new Date(last).toLocaleTimeString("zh-CN", { hour12: false }) : "待更新";
     const error = view.errors?.[key];
     el(key).textContent = !enabled ? "—" : error || (expired ? "过期 · " + time : time);
@@ -34,10 +37,11 @@ function render(view) {
   el("status").textContent = !enabled ? "未指定" :
     normal && stale ? "数据过期" : normal && view.note ? "待检查" : statusText[view.status];
   el("status").className = "badge" + (!enabled ? "" : normal && !stale && !view.note ? " live" : " attention");
+  const rangeText = rMin === rMax ? `每 ${rMin} 分钟刷新一次` : `每 ${rMin}～${rMax} 分钟随机刷新一次`;
   el("note").textContent = !view.configured ? "打开设置，填写本机服务提供的上报密钥。" :
     !enabled ? (view.target ? "请确认已选中「全店托管」。指定后仅此页签会定时刷新。" :
       "请先进入拼多多营销后台的「商品推广 → 全店托管」页面。") :
-    hints[view.status] || view.note || "显示各来源最近一次成功上报时间。约每 150 秒刷新一次。";
+    hints[view.status] || view.note || `显示各来源最近一次成功上报时间。${rangeText}。`;
   el("toggle").disabled = !enabled && (!view.target || !view.configured);
   el("toggle").textContent = enabled ? "取消监控此页签" : "设为监控页签";
 }
