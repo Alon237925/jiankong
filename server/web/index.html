@@ -163,7 +163,7 @@
       <fieldset id="editShop">
         <label>店铺别名<input name="alias" required placeholder="设置便于识别的名称"></label>
         <label>预算临近提醒（%）<input name="warnPct" type="number" min="1" max="100" required></label>
-        <label>默认成交提醒（单）<input name="defaultOrders" type="number" min="1" required></label>
+        <label>默认净成交提醒（超过 N 单）<input name="defaultOrders" type="number" min="1" required></label>
         <label>监控状态
           <select name="monitored"><option value="1">监控中</option><option value="0">停用监控</option></select>
         </label>
@@ -179,8 +179,8 @@
           </select>
         </label>
         <div class="pair">
-          <label>当日成交
-            <select name="operator"><option value=">=">达到或超过</option><option value=">">超过</option></select>
+          <label>当日净成交
+            <select name="operator"><option value=">">超过</option><option value=">=">达到或超过</option></select>
           </label>
           <label>提醒阈值（单）<input type="number" name="orders" min="1" required></label>
         </div>
@@ -230,6 +230,11 @@
           <label>剩余额度 ≤ (%) 推送
             <input name="remainWarnPct" type="number" min="1" max="99" value="20" required>
           </label>
+          <label>商品净成交超过 (单) 提醒
+            <input name="defaultNetOrderThreshold" type="number" min="1" max="9999" value="5" required>
+          </label>
+        </div>
+        <div class="pair equal">
           <label>定时播报周期
             <select name="heartbeatMinutes">
               <option value="0">关闭定时播报</option>
@@ -240,13 +245,13 @@
               <option value="360">每 6 小时</option>
             </select>
           </label>
+          <label>手机消息格式
+            <select name="maskAmounts">
+              <option value="0">三档完整播报（显示金额）</option>
+              <option value="1">三档脱敏播报（仅比例与单数）</option>
+            </select>
+          </label>
         </div>
-        <label>手机消息格式
-          <select name="maskAmounts">
-            <option value="0">三档完整播报（显示已用/剩余金额）</option>
-            <option value="1">三档脱敏播报（仅显示比例与单数）</option>
-          </select>
-        </label>
         <small>每次推送按「已超额 / 即将超额 / 额度充足」三档展示全部店铺。地址与密钥仅保存在本机。</small>
       </fieldset>
       <fieldset class="form-group">

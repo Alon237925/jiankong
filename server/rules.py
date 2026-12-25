@@ -192,18 +192,18 @@ class Engine:
 
     def check_orders(self, shop, item, watch):
         goods = item["goods_id"]
-        count = item["order_num"]
+        count = item["net_order_num"]
         threshold = watch["order_threshold"] or shop["default_order_threshold"]
         reached = count >= threshold if watch["operator"] == ">=" else count > threshold
         self.alert(shop, "cold_start_orders", "critical" if reached else "none",
-                   f"{item['ad_name'] or goods} · 今日成交 {count} 单，已达提醒条件", count, goods, step=3)
+                   f"{item['ad_name'] or goods} · 今日净成交 {count} 单，已达提醒条件", count, goods, step=3)
 
     def observe_stage(self, shop, item):
         key = (shop["mall_id"], item["goods_id"])
         stage = item["data_accumulation_status"]
         watch = self.one("SELECT * FROM watchlist WHERE mall_id=? AND goods_id=?", key)
         if not watch and stage == 2:
-            self.conn.execute("INSERT INTO watchlist(mall_id,goods_id,watch_mode) VALUES(?,?,'auto_stage1')", key)
+            self.conn.execute("INSERT INTO watchlist(mall_id,goods_id,watch_mode,operator) VALUES(?,?,'auto_stage1','>')", key)
             watch = self.one("SELECT * FROM watchlist WHERE mall_id=? AND goods_id=?", key)
         if not watch or watch["watch_mode"] == "ignored":
             return
@@ -219,8 +219,8 @@ class Engine:
             return
         if exiting:
             self.alert(shop, "cold_start_exit", "info",
-                       f"{item['ad_name'] or key[1]} · 已退出冷启动，今日 {item['order_num']} 单",
-                       item["order_num"], key[1])
+                       f"{item['ad_name'] or key[1]} · 已退出冷启动，今日净成交 {item['net_order_num']} 单",
+                       item["net_order_num"], key[1])
             if watch["watch_mode"] == "auto_stage1":
                 self.conn.execute("DELETE FROM watchlist WHERE mall_id=? AND goods_id=?", key)
                 return
@@ -403,8 +403,11 @@ class Engine:
         default_alias = f"店铺 {mall}"
         shop_name = data.get("shop_name")
         shop_name = shop_name.strip()[:64] if isinstance(shop_name, str) and shop_name.strip() else ""
-        self.conn.execute("""INSERT INTO shop_registry(mall_id,shop_alias,registered_at)
-            VALUES(?,?,?) ON CONFLICT DO NOTHING""", (mall, shop_name or default_alias, self.now))
+        default_warn_pct = 100 - int(self.config.get("webhook_remain_warn_pct", 20))
+        default_order_threshold = int(self.config.get("default_net_order_threshold", 5))
+        self.conn.execute("""INSERT INTO shop_registry(mall_id,shop_alias,budget_warn_pct,default_order_threshold,registered_at)
+            VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING""",
+            (mall, shop_name or default_alias, default_warn_pct, default_order_threshold, self.now))
         if shop_name:
             # 仅在仍为默认名称「店铺 ID」时自动回填真实店铺名，不覆盖运营手动改过的别名。
             self.conn.execute("""UPDATE shop_registry SET shop_alias=?

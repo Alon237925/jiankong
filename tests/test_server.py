@@ -296,7 +296,7 @@ class ServerTests(unittest.TestCase):
     def test_plan_switch_keeps_shop_mutes_and_offline_retry(self):
         self.info(20000)
         self.mute("budget")
-        self.product(5)
+        self.product(7)
         self.mute("cold_start_orders")
         self.overview()
         self.advance(601)
@@ -317,34 +317,36 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(alerts["offline_report"]["muted"])
         self.server.maintenance()
         self.assertEqual(self.query(retries), [(event_id, "sent")])
-        self.product(5, plan_id=PLAN + 1)
+        self.product(7, plan_id=PLAN + 1)
         self.assertTrue(self.alerts()["cold_start_orders"]["muted"])
         self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
         self.assertEqual(self.delivered_levels("budget"), ["critical"])
 
     def test_fifth_order_while_still_in_cold_start(self):
         self.info()
-        self.product(4)
+        # net_order_num = orders - 1: 6 总单 => 5 净成交（未超过 5 单不触发）
+        self.product(6)
         self.assertEqual(self.delivered_levels("cold_start_orders"), [])
         self.advance()
-        self.product(5)
+        # 7 总单 => 6 净成交（超过 5 单触发 critical）
+        self.product(7)
         self.assertEqual(self.alerts()["cold_start_orders"]["goods_id"], GOODS)
         self.advance()
-        self.product(5)
+        self.product(7)
         self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
 
     def test_fifth_order_before_auto_removal(self):
         self.info()
-        self.product(4)
+        self.product(6)
         self.assertTrue(self.shop()["items"][0]["watched"])
         self.assertNotIn("cold_start_orders", self.alerts())
         self.advance()
-        self.product(5, stage=1)
+        self.product(7, stage=1)
         self.assertEqual(self.delivered_levels("cold_start_orders"), ["critical"])
         self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
         self.assertFalse(self.shop()["items"][0]["watched"])
         self.advance()
-        self.product(6, stage=1)
+        self.product(8, stage=1)
         self.assertEqual(len(self.delivered_levels("cold_start_exit")), 1)
 
     def test_cross_day_exit_preserves_stage_but_not_order_count(self):
@@ -520,13 +522,13 @@ class ServerTests(unittest.TestCase):
         self.request("/api/shop-alias", dict(mall_id=MALL, shop_alias="晨光店"), origin=self.origin)
         self.advance()
         self.info(21568)
-        self.product(orders=5)
+        self.product(orders=7)
         self.server.flush_webhooks()
         self.assertEqual(send.call_count, 2)
         text = "\n".join(call.args[1] for call in send.call_args_list)
         self.assertIn("晨光店", text)
         self.assertIn("107.84%", text)
-        self.assertIn("5 单", text)
+        self.assertIn("6 单", text)
         for value in ("¥", "215.68", "200.00", "15.68", "虚构商品"):
             self.assertNotIn(value, text)
 

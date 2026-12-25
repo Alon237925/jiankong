@@ -101,7 +101,7 @@ CREATE TABLE IF NOT EXISTS spend_snapshots (
 
 CREATE TABLE IF NOT EXISTS watchlist (
     mall_id INTEGER NOT NULL, goods_id INTEGER NOT NULL, watch_mode TEXT NOT NULL,
-    order_threshold INTEGER, operator TEXT NOT NULL DEFAULT '>=',
+    order_threshold INTEGER, operator TEXT NOT NULL DEFAULT '>',
     last_known_stage INTEGER, last_seen_at INTEGER, last_name TEXT,
     PRIMARY KEY (mall_id, goods_id)
 );

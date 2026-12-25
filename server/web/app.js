@@ -470,7 +470,7 @@ function renderDetails(shop, details) {
     const mode = row.insertCell();
     mode.textContent = watchLabel[item.watch_mode] || '未监控';
     if (item.watched) {
-      mode.append(element('small', '', (item.operator === '>' ? '> ' : '≥ ') +
+      mode.append(element('small', '', (item.operator === '>=' ? '净成交 ≥ ' : '净成交 > ') +
         (item.order_threshold ?? shop.default_order_threshold) + ' 单'));
     }
     const captured = row.insertCell();
@@ -526,7 +526,7 @@ function editItem(shop, item) {
   fields.goodsId.readOnly = !!item;
   fields.watchMode.value = item?.watched ? item.watch_mode : 'manual';
   fields.orders.value = item?.order_threshold ?? shop.default_order_threshold;
-  fields.operator.value = item?.operator || '>=';
+  fields.operator.value = item?.operator || '>';
   openEditor(item?.watched ? '管理监控商品' : '添加监控商品',
     [shopTitle(shop), item?.ad_name || item?.last_name].filter(Boolean).join(' · '), shop, 'item');
 }
@@ -668,6 +668,7 @@ $('openPush').addEventListener('click', async () => {
     pushFields.webhookSecret.placeholder = s.has_webhook_secret ? '已配置（留空保留原密钥）' : '留空表示不加签';
     pushFields.maskAmounts.value = s.webhook_mask_amounts ? '1' : '0';
     pushFields.remainWarnPct.value = s.webhook_remain_warn_pct ?? 20;
+    pushFields.defaultNetOrderThreshold.value = s.default_net_order_threshold ?? 5;
     const mins = String(s.heartbeat_interval_minutes || 0);
     if (![...pushFields.heartbeatMinutes.options].some(o => o.value === mins)) {
       const opt = document.createElement('option');
@@ -696,6 +697,7 @@ $('pushForm').addEventListener('submit', async event => {
       webhook_secret: pushFields.webhookSecret.value.trim(),
       webhook_mask_amounts: pushFields.maskAmounts.value === '1',
       webhook_remain_warn_pct: pushFields.remainWarnPct.valueAsNumber || 20,
+      default_net_order_threshold: pushFields.defaultNetOrderThreshold.valueAsNumber || 5,
       heartbeat_interval_minutes: Number(pushFields.heartbeatMinutes.value) || 0,
       refresh_min_minutes: pushFields.refreshMinMinutes.valueAsNumber || 5,
       refresh_max_minutes: pushFields.refreshMaxMinutes.valueAsNumber || 8

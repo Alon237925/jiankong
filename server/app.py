@@ -276,6 +276,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "has_webhook_secret": bool((c.get("webhook_secret") or "").strip()),
             "webhook_mask_amounts": bool(c.get("webhook_mask_amounts")),
             "webhook_remain_warn_pct": int(c.get("webhook_remain_warn_pct", 20)),
+            "default_net_order_threshold": int(c.get("default_net_order_threshold", 5)),
             "heartbeat_interval_minutes": int(c.get("heartbeat_interval_minutes") or 0),
             "refresh_min_minutes": int(c.get("refresh_min_minutes") or 5),
             "refresh_max_minutes": int(c.get("refresh_max_minutes") or 8),
@@ -293,6 +294,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         remain_pct = int(data.get("webhook_remain_warn_pct", c.get("webhook_remain_warn_pct", 20)))
         if not (1 <= remain_pct <= 99):
             raise ValueError("剩余额度预警比例应为 1%～99%")
+        net_order_threshold = int(data.get("default_net_order_threshold", c.get("default_net_order_threshold", 5)))
+        if not (1 <= net_order_threshold <= 9999):
+            raise ValueError("净成交提醒阈值应为 1～9999 单")
         refresh_min = int(data.get("refresh_min_minutes", c.get("refresh_min_minutes", 5)))
         refresh_max = int(data.get("refresh_max_minutes", c.get("refresh_max_minutes", 8)))
         if not (1 <= refresh_min <= 60) or not (1 <= refresh_max <= 60):
@@ -313,6 +317,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         c["webhook_secret"] = final_secret
         c["webhook_mask_amounts"] = bool(data.get("webhook_mask_amounts"))
         c["webhook_remain_warn_pct"] = remain_pct
+        c["default_net_order_threshold"] = net_order_threshold
         c["heartbeat_interval_minutes"] = interval
         c["refresh_min_minutes"] = refresh_min
         c["refresh_max_minutes"] = refresh_max
@@ -320,7 +325,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             save_config(c, self.server.config_path)
         with conn:
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("UPDATE shop_registry SET budget_warn_pct=?", (100 - remain_pct,))
+            conn.execute("UPDATE shop_registry SET budget_warn_pct=?, default_order_threshold=?",
+                         (100 - remain_pct, net_order_threshold))
             if not webhook.enabled(c):
                 conn.execute("UPDATE notification_outbox SET webhook_status='expired' WHERE webhook_status='pending'")
         if webhook.enabled(c):
