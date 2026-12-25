@@ -51,6 +51,7 @@ def windows_notification(title, body):
             ["powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
              "-Command", WINDOWS_NOTIFICATION],
             env={**os.environ, "SHOP_MONITOR_TITLE": title, "SHOP_MONITOR_BODY": body},
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=10, capture_output=True)
     except (OSError, subprocess.SubprocessError):
         return sounded

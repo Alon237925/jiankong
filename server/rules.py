@@ -346,7 +346,10 @@ class Engine:
             self.alert(shop, "offline_" + name, "info" if offline else "none",
                        f"{label}超过 {stale_min} 分钟未成功更新")
         delayed = []
-        if in_business_hours(self.now, self.config):
+        has_hosted = shop["enable_status"] != 0 and not (
+            shop["plan_total_ad_num"] == 0 and (shop["list_total_ad_num"] or 0) == 0
+        )
+        if has_hosted and in_business_hours(self.now, self.config):
             for name in ("report", "list"):
                 at = db.platform_ms(self.conn, shop[name + "_platform_updated_at"])
                 # 启动、唤醒或恢复监控后尚未重新取数，旧的平台时间不能说明平台延迟。

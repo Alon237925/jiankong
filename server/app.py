@@ -437,10 +437,31 @@ def create_server(config, db_path, clock=None, sender=None, config_path=None):
 
 
 def main(open_dashboard=False):
-    config = load_config()
     directory = ROOT / "data"
     directory.mkdir(exist_ok=True)
-    with create_server(config, directory / "monitor.db", config_path=ROOT / "config.json") as server:
+    if sys.stdout is None or sys.stderr is None:
+        log_file = (directory / "server.log").open("a", encoding="utf-8", buffering=1)
+        if sys.stdout is None:
+            sys.stdout = log_file
+        if sys.stderr is None:
+            sys.stderr = log_file
+    config = load_config()
+    port = config.get("port", 18923)
+    url = f"http://127.0.0.1:{port}/"
+    try:
+        server = create_server(config, directory / "monitor.db", config_path=ROOT / "config.json")
+    except OSError:
+        # 服务已在后台运行时，重复双击直接打开看板即可。
+        if open_dashboard:
+            if sys.platform == "win32":
+                os.startfile(url)
+            else:
+                subprocess.Popen(["open", url])
+            return
+        raise
+    pid_file = directory / "server.pid"
+    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+    with server:
         stop = threading.Event()
         worker = threading.Thread(target=server.run_maintenance, args=(stop,), daemon=True)
         sender = threading.Thread(target=server.run_notifications, args=(stop,), daemon=True)
@@ -466,6 +487,9 @@ def main(open_dashboard=False):
             worker.join()
             sender.join()
             mobile.join()
+            with contextlib.suppress(OSError):
+                if pid_file.exists() and pid_file.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                    pid_file.unlink()
 
 
 if __name__ == "__main__":
