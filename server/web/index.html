@@ -145,12 +145,23 @@
   </main>
 
   <template id="miniTemplate">
-    <button class="mini" type="button" title="返回主看板">
-      <span class="mini-head"><strong id="miniStatus"></strong><time id="miniTime"></time></span>
-      <span id="miniTotals"></span>
-      <span id="miniDetail"></span>
-      <span class="mini-foot"><span id="miniCoverage"></span><span>返回看板 ↗</span></span>
-    </button>
+    <div class="mini">
+      <div class="mini-bar">
+        <div class="mini-head">
+          <strong id="miniStatus"></strong>
+          <time id="miniTime"></time>
+          <div class="mini-btns">
+            <button id="miniToggle" class="mini-btn" type="button">展开 ▾</button>
+            <button id="miniBack" class="mini-btn ghost" type="button" title="返回主看板">看板 ↗</button>
+          </div>
+        </div>
+        <div class="mini-summary">
+          <span id="miniTotals"></span>
+          <span id="miniDetail"></span>
+        </div>
+      </div>
+      <div id="miniList" class="mini-list" hidden></div>
+    </div>
   </template>
 
   <dialog id="editor" aria-labelledby="editTitle">

@@ -35,6 +35,7 @@ let requestNumber = 0;
 let editing;
 let toastTimer;
 let pipWindow;
+let pipExpanded = false;
 let pollTimer;
 const expanded = new Set();
 const watchOnly = new Set();
@@ -579,38 +580,103 @@ function miniControls(opening = false) {
   }
 }
 
+const MINI_COLLAPSED = { width: 310, height: 74 };
+
+function miniExpandedHeight(count) {
+  return Math.min(420, Math.max(168, 92 + Math.max(1, count) * 38));
+}
+
+function resizeMini() {
+  if (!pipWindow || pipWindow.closed) return;
+  try {
+    const dw = Math.max(0, (pipWindow.outerWidth || 0) - (pipWindow.innerWidth || 0));
+    const dh = Math.max(0, (pipWindow.outerHeight || 0) - (pipWindow.innerHeight || 0));
+    if (pipExpanded) {
+      const count = summary?.shops?.length || 1;
+      pipWindow.resizeTo(356 + dw, miniExpandedHeight(count) + dh);
+    } else {
+      pipWindow.resizeTo(MINI_COLLAPSED.width + dw, MINI_COLLAPSED.height + dh);
+    }
+  } catch {
+    // 部分浏览器在非用户手势下限制调整大小，忽略即可。
+  }
+}
+
 function renderMini() {
   if (!pipWindow || pipWindow.closed) return;
   const doc = pipWindow.document;
-  doc.querySelector('.mini').className = 'mini ' + miniState.tone;
+  const root = doc.querySelector('.mini');
+  root.className = 'mini ' + miniState.tone + (pipExpanded ? ' expanded' : '');
   doc.getElementById('miniStatus').textContent = miniState.status;
-  doc.getElementById('miniTime').textContent = (connected ? '同步 ' : '最后同步 ') + miniState.time;
-  const shops = summary.shops;
-  const empty = summary.paused_shops.length ? '可回到看板恢复店铺监控' : '请在扩展中指定监控页签';
+  doc.getElementById('miniTime').textContent = (connected ? '' : '断线 ') + miniState.time;
+  const toggleBtn = doc.getElementById('miniToggle');
+  toggleBtn.textContent = pipExpanded ? '收起 ▴' : '展开 ▾';
+
+  const shops = [...(summary?.shops || [])].sort((a, b) => levels.indexOf(level(b)) - levels.indexOf(level(a)));
+  const empty = summary.paused_shops.length ? '可回到看板恢复监控' : '请先在插件指定监控页签';
   doc.getElementById('miniTotals').textContent = connected
-    ? miniState.totals || empty : '数据已过期，等待重新连接';
-  doc.getElementById('miniDetail').textContent = connected
-    ? miniState.alert || (shops.length ? '暂无告警' : '') : '请检查本机服务是否运行';
-  const issues = [];
-  const stale = shops.filter(shop => sources.some(([key]) => {
-    const last = shop['last_' + key + '_success_at'];
-    return last && summary.now - last > staleMs();
-  })).length;
-  const partial = shops.filter(incomplete).length;
-  if (stale) issues.push(stale + ' 店数据过期');
-  if (partial) issues.push(partial + ' 店覆盖不全');
-  if (shops.length && !issues.length) {
-    const watched = shops.map(shop => shop.coverage);
-    const count = sum(watched, 'watched');
-    issues.push(count ? '名单已更新 ' + sum(watched, 'round') + '/' + count : '暂无监控商品');
+    ? miniState.totals || empty : '服务中断，等待重连';
+  const detail = doc.getElementById('miniDetail');
+  detail.textContent = connected ? (pipExpanded ? '' : (miniState.alert || '')) : '检查本机服务';
+  detail.hidden = !detail.textContent;
+
+  const list = doc.getElementById('miniList');
+  list.hidden = !pipExpanded;
+  if (!pipExpanded) return;
+
+  list.replaceChildren();
+  if (!shops.length) {
+    const p = doc.createElement('div');
+    p.className = 'mini-empty';
+    p.textContent = empty;
+    list.append(p);
+    return;
   }
-  doc.getElementById('miniCoverage').textContent = connected && issues.length ? issues.join(' · ') : '全店额度监控';
+  for (const shop of shops) {
+    const lv = level(shop);
+    const row = doc.createElement('div');
+    row.className = 'mini-shop ' + lv;
+
+    const left = doc.createElement('div');
+    left.className = 'mini-shop-left';
+    const dot = doc.createElement('span');
+    dot.className = 'mini-dot';
+    const name = doc.createElement('span');
+    name.className = 'mini-shop-name';
+    name.textContent = shopTitle(shop);
+    name.title = shopTitle(shop);
+    left.append(dot, name);
+
+    const right = doc.createElement('div');
+    right.className = 'mini-shop-right';
+    const cost = doc.createElement('span');
+    cost.className = 'mini-shop-cost';
+    const spent = shop.spend_cents;
+    const cap = shop.budget_limit_cents;
+    if (shop.budget_state === 'disabled') {
+      cost.textContent = '未开启';
+    } else if (spent != null && cap > 0) {
+      cost.textContent = money(spent) + ' / ' + money(cap);
+    } else {
+      cost.textContent = money(spent);
+    }
+    const meta = doc.createElement('span');
+    meta.className = 'mini-shop-meta';
+    const netText = shop.net_orders != null ? shop.net_orders + '单' : '—';
+    const pctText = spent != null && cap > 0 ? Math.round(spent * 100 / cap) + '%' : '';
+    meta.textContent = [pctText, netText].filter(Boolean).join(' · ');
+    right.append(cost, meta);
+
+    row.append(left, right);
+    list.append(row);
+  }
 }
 
 function closeMini() {
   if (!pipWindow) return;
   const win = pipWindow;
   pipWindow = null;
+  pipExpanded = false;
   win.close();
   miniControls();
   startPolling();
@@ -619,12 +685,13 @@ function closeMini() {
 async function toggleMini() {
   if (pipWindow) return closeMini();
   if (!window.documentPictureInPicture?.requestWindow) {
-    notice('当前浏览器不支持置顶小窗，请使用最新版 Chrome。');
+    notice('当前浏览器不支持置顶小窗，请使用最新版 Chrome 或 Edge。');
     return;
   }
   miniControls(true);
   try {
-    const win = await window.documentPictureInPicture.requestWindow({ width: 390, height: 138 });
+    pipExpanded = false;
+    const win = await window.documentPictureInPicture.requestWindow(MINI_COLLAPSED);
     if (!summary) return win.close();
     pipWindow = win;
     win.addEventListener('pagehide', () => {
@@ -638,7 +705,12 @@ async function toggleMini() {
     style.textContent = Array.from(document.styleSheets[0].cssRules, rule => rule.cssText).join('\n');
     doc.head.append(style);
     doc.body.append(doc.importNode($('miniTemplate').content, true));
-    doc.querySelector('.mini').addEventListener('click', () => {
+    doc.getElementById('miniToggle').addEventListener('click', () => {
+      pipExpanded = !pipExpanded;
+      renderMini();
+      resizeMini();
+    });
+    doc.getElementById('miniBack').addEventListener('click', () => {
       window.focus();
       closeMini();
     });
@@ -646,7 +718,7 @@ async function toggleMini() {
     startPolling();
   } catch {
     closeMini();
-    notice('无法打开置顶小窗，请在 Chrome 看板中重试。');
+    notice('无法打开置顶小窗，请在 Chrome/Edge 看板中重试。');
   } finally {
     miniControls();
   }
